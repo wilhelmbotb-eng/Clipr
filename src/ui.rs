@@ -74,13 +74,13 @@ fn apply_theme(ctx: &egui::Context, accent: [u8; 3]) {
     v.widgets.noninteractive.bg_fill = Color32::from_rgb(22, 22, 26);
     v.widgets.inactive.bg_fill = Color32::from_rgb(30, 30, 35);
     v.widgets.inactive.weak_bg_fill = Color32::from_rgb(30, 30, 35);
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0, a);
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, a);
     v.widgets.hovered.weak_bg_fill = Color32::from_rgb(40, 40, 46);
     v.widgets.active.bg_fill = a.gamma_multiply(0.55);
     v.widgets.active.weak_bg_fill = a.gamma_multiply(0.55);
-    v.widgets.active.bg_stroke = Stroke::new(1.0, a);
+    v.widgets.active.bg_stroke = Stroke::new(1.0_f32, a);
     v.selection.bg_fill = a.gamma_multiply(0.55);
-    v.selection.stroke = Stroke::new(1.0, a);
+    v.selection.stroke = Stroke::new(1.0_f32, a);
     v.hyperlink_color = a;
     ctx.set_visuals(v);
 }

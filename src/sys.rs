@@ -19,7 +19,7 @@ pub fn hide(cmd: &mut Command) -> &mut Command {
 pub fn beep() {
     #[cfg(windows)]
     unsafe {
-        windows_sys::Win32::UI::WindowsAndMessaging::MessageBeep(0x40); // MB_ICONASTERISK
+        windows_sys::Win32::System::Diagnostics::Debug::MessageBeep(0x40); // MB_ICONASTERISK
     }
 }
 
