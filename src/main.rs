@@ -20,6 +20,7 @@ fn main() {
         return;
     }
 
+    let tray_only = std::env::args().any(|a| a == "--tray");
     std::panic::set_hook(Box::new(|i| sys::log(&format!("PANIC: {i}"))));
     sys::log("starting");
 
@@ -27,13 +28,19 @@ fn main() {
     let _guard = match TcpListener::bind("127.0.0.1:47931") {
         Ok(l) => l,
         Err(_) => {
-            sys::log("already running, exiting");
+            sys::log("already running");
+            if !tray_only {
+                // Clipr lives in the tray; launching it again just opens the window.
+                if let Ok(exe) = std::env::current_exe() {
+                    let _ = std::process::Command::new(exe).arg("--settings").spawn();
+                }
+            }
             return;
         }
     };
 
     #[cfg(windows)]
-    if let Err(e) = tray::run() {
+    if let Err(e) = tray::run(!tray_only) {
         {
         sys::log(&format!("tray::run failed: {e:#}"));
         eprintln!("clipr failed: {e}");

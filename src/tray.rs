@@ -59,6 +59,7 @@ struct App {
     saving: Arc<AtomicBool>,
     settings: Option<Child>,
     status: String,
+    open_on_start: bool,
 }
 
 fn make_icon(accent: [u8; 3]) -> Icon {
@@ -157,6 +158,9 @@ impl App {
             .map_err(|e| sys::log(&format!("tray icon failed: {e}")))
             .ok();
         sys::log("init done");
+        if self.open_on_start {
+            self.open_settings();
+        }
         self.register_hotkey();
         self.start_recorder();
     }
@@ -259,7 +263,7 @@ impl App {
     }
 }
 
-pub fn run() -> Result<()> {
+pub fn run(open_settings_on_start: bool) -> Result<()> {
     let cfg = Config::load_or_create();
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
@@ -290,6 +294,7 @@ pub fn run() -> Result<()> {
         saving: Arc::new(AtomicBool::new(false)),
         settings: None,
         status: String::new(),
+        open_on_start: open_settings_on_start,
     };
 
     event_loop.run(move |event, _, flow| {

@@ -28,6 +28,7 @@ struct SettingsApp {
     detected: Option<Encoder>,
     themed: [u8; 3],
     status: String,
+    clips: Vec<PathBuf>,
 }
 
 pub fn run() -> anyhow::Result<()> {
@@ -53,7 +54,9 @@ pub fn run() -> anyhow::Result<()> {
                 audio: Vec::new(),
                 detected: None,
                 status: String::new(),
+                clips: Vec::new(),
             };
+            app.refresh_clips();
             app.refresh_audio(&cc.egui_ctx);
             Ok(Box::new(app))
         }),
@@ -112,6 +115,18 @@ impl SettingsApp {
             p.busy = false;
             ctx.request_repaint();
         });
+    }
+
+    fn refresh_clips(&mut self) {
+        let mut v: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(self.cfg.output_path())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.path().extension().map_or(false, |x| x == "mp4"))
+            .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+            .collect();
+        v.sort_by(|a, b| b.0.cmp(&a.0));
+        self.clips = v.into_iter().take(6).map(|x| x.1).collect();
     }
 
     fn save(&mut self) {
@@ -198,6 +213,23 @@ impl eframe::App for SettingsApp {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.label(RichText::new("CLIPR").color(accent).strong().size(22.0));
                 ui.label(RichText::new("Instant replay, near-zero overhead.").weak());
+                ui.label(RichText::new("Clipr runs in the system tray (the ^ arrow by the clock). Close this window any time; recording continues.").weak());
+
+                section(ui, accent, "RECENT CLIPS");
+                if self.clips.is_empty() {
+                    ui.weak("No clips yet. Press your hotkey while a game is running.");
+                }
+                for p in &self.clips {
+                    ui.horizontal(|ui| {
+                        if ui.small_button("Play").clicked() {
+                            sys::open_path(p);
+                        }
+                        ui.label(p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+                    });
+                }
+                if ui.small_button("Refresh clips").clicked() {
+                    self.refresh_clips();
+                }
 
                 section(ui, accent, "HOTKEY");
                 ui.horizontal(|ui| {

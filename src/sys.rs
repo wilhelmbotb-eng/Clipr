@@ -42,7 +42,7 @@ pub fn set_autostart(on: bool) {
         if on {
             if let Ok(exe) = std::env::current_exe() {
                 cmd.args(["add", KEY, "/v", "Clipr", "/t", "REG_SZ", "/d"])
-                    .arg(format!("\"{}\"", exe.display()))
+                    .arg(format!("\"{}\" --tray", exe.display()))
                     .arg("/f");
             } else {
                 return;
