@@ -20,15 +20,24 @@ fn main() {
         return;
     }
 
+    std::panic::set_hook(Box::new(|i| sys::log(&format!("PANIC: {i}"))));
+    sys::log("starting");
+
     // Only one recorder at a time: the port is the lock. Held until the process exits.
     let _guard = match TcpListener::bind("127.0.0.1:47931") {
         Ok(l) => l,
-        Err(_) => return, // already running
+        Err(_) => {
+            sys::log("already running, exiting");
+            return;
+        }
     };
 
     #[cfg(windows)]
     if let Err(e) = tray::run() {
+        {
+        sys::log(&format!("tray::run failed: {e:#}"));
         eprintln!("clipr failed: {e}");
+    }
     }
 
     #[cfg(not(windows))]

@@ -88,6 +88,7 @@ impl App {
 
     fn set_status(&mut self, s: impl Into<String>) {
         self.status = s.into();
+        sys::log(&format!("status: {}", self.status));
         if let Some(t) = &self.tray {
             let _ = t.set_tooltip(Some(format!("Clipr - {}", self.status)));
         }
@@ -153,7 +154,9 @@ impl App {
             .with_tooltip("Clipr - starting")
             .with_icon(make_icon(self.cfg.accent))
             .build()
+            .map_err(|e| sys::log(&format!("tray icon failed: {e}")))
             .ok();
+        sys::log("init done");
         self.register_hotkey();
         self.start_recorder();
     }

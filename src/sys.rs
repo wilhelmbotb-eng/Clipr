@@ -107,3 +107,13 @@ pub fn assign_to_job(child: &Child) {
         let _ = child;
     }
 }
+
+/// Appends a line to %APPDATA%\Clipr\clipr.log. The release build has no console, so this is how we see errors.
+pub fn log(msg: &str) {
+    use std::io::Write;
+    let dir = crate::config::Config::dir();
+    let _ = std::fs::create_dir_all(&dir);
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("clipr.log")) {
+        let _ = writeln!(f, "{} {}", chrono::Local::now().format("%H:%M:%S"), msg);
+    }
+}
