@@ -2,7 +2,7 @@
 //! so the always-on tray process never has to hold any GUI state in memory.
 
 use crate::{
-    config::{Capture, Config, Encoder},
+    config::{Capture, Config, Encoder, Mode},
     devices, recorder, sys,
 };
 use anyhow::anyhow;
@@ -29,6 +29,7 @@ struct SettingsApp {
     themed: [u8; 3],
     status: String,
     clips: Vec<PathBuf>,
+    live: String,
 }
 
 pub fn run() -> anyhow::Result<()> {
@@ -55,6 +56,7 @@ pub fn run() -> anyhow::Result<()> {
                 detected: None,
                 status: String::new(),
                 clips: Vec::new(),
+                live: String::new(),
             };
             app.refresh_clips();
             app.refresh_audio(&cc.egui_ctx);
@@ -184,6 +186,9 @@ impl eframe::App for SettingsApp {
             self.themed = self.cfg.accent;
         }
         let accent = accent_color(self.cfg.accent);
+        // Live state written by the tray process.
+        self.live = std::fs::read_to_string(Config::dir().join("status.txt")).unwrap_or_else(|_| "Clipr is not running".into());
+        ctx.request_repaint_after(std::time::Duration::from_secs(1));
         let busy = self.probe.lock().unwrap().busy;
 
         egui::TopBottomPanel::bottom("bar").show(ctx, |ui| {
@@ -215,6 +220,20 @@ impl eframe::App for SettingsApp {
                 ui.label(RichText::new("Instant replay, near-zero overhead.").weak());
                 ui.label(RichText::new("Clipr runs in the system tray (the ^ arrow by the clock). Close this window any time; recording continues.").weak());
 
+                ui.add_space(8.0);
+                let live = self.live.trim();
+                let (dot, col) = if live.starts_with("recording") || live.starts_with("saved") {
+                    ("●", Color32::from_rgb(90, 200, 120))
+                } else if live.starts_with("idle") || live.starts_with("paused") {
+                    ("●", Color32::from_rgb(230, 170, 60))
+                } else {
+                    ("●", Color32::from_rgb(230, 80, 80))
+                };
+                ui.horizontal(|ui| {
+                    ui.colored_label(col, dot);
+                    ui.label(live);
+                });
+
                 section(ui, accent, "RECENT CLIPS");
                 if self.clips.is_empty() {
                     ui.weak("No clips yet. Press your hotkey while a game is running.");
@@ -230,6 +249,27 @@ impl eframe::App for SettingsApp {
                 if ui.small_button("Refresh clips").clicked() {
                     self.refresh_clips();
                 }
+
+                section(ui, accent, "WHEN TO RECORD");
+                egui::ComboBox::from_id_salt("mode")
+                    .width(360.0)
+                    .selected_text(match self.cfg.mode {
+                        Mode::Games => "Only while a game is in the foreground",
+                        Mode::Always => "Always (replay buffer never stops)",
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.cfg.mode, Mode::Games, "Only while a game is in the foreground");
+                        ui.selectable_value(&mut self.cfg.mode, Mode::Always, "Always (replay buffer never stops)");
+                    });
+                ui.weak("In game mode ffmpeg is off until a fullscreen/borderless game appears: zero GPU and disk use while idle.");
+                egui::Grid::new("games").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
+                    ui.label("Always a game");
+                    ui.add(egui::TextEdit::singleline(&mut self.cfg.game_exes).hint_text("e.g. valorant.exe, minecraft.exe (for windowed games)").desired_width(340.0));
+                    ui.end_row();
+                    ui.label("Never a game");
+                    ui.add(egui::TextEdit::singleline(&mut self.cfg.ignore_exes).desired_width(340.0));
+                    ui.end_row();
+                });
 
                 section(ui, accent, "HOTKEY");
                 ui.horizontal(|ui| {

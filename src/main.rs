@@ -2,6 +2,7 @@
 #![cfg_attr(not(windows), allow(dead_code, unused_imports))]
 
 mod config;
+mod detect;
 mod devices;
 mod recorder;
 mod sys;

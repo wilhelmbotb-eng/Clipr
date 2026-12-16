@@ -48,9 +48,24 @@ pub enum Capture {
     Gdigrab,
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    /// Record only while a game is in the foreground. Idle otherwise: no GPU, no disk.
+    #[default]
+    Games,
+    /// Always keep the replay buffer running.
+    Always,
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub struct Config {
+    pub mode: Mode,
+    /// Comma-separated exe names that always count as a game (for windowed games).
+    pub game_exes: String,
+    /// Comma-separated exe names that never count, even when fullscreen.
+    pub ignore_exes: String,
     /// Global hotkey that saves the clip, e.g. "Alt+F10".
     pub hotkey: String,
     /// How many seconds each saved clip contains.
@@ -83,6 +98,9 @@ impl Default for Config {
             .and_then(|d| d.video_dir().map(|p| p.to_path_buf()))
             .unwrap_or_else(std::env::temp_dir);
         Self {
+            mode: Mode::Games,
+            game_exes: String::new(),
+            ignore_exes: "explorer.exe, chrome.exe, msedge.exe, firefox.exe, vlc.exe, clipr.exe, applicationframehost.exe, searchhost.exe, shellexperiencehost.exe".into(),
             hotkey: "Alt+F10".into(),
             clip_seconds: 30,
             fps: 60,
@@ -153,6 +171,9 @@ impl Config {
         a.play_sound = old.play_sound;
         a.autostart = old.autostart;
         a.hotkey = old.hotkey.clone();
+        a.mode = old.mode;
+        a.game_exes = old.game_exes.clone();
+        a.ignore_exes = old.ignore_exes.clone();
         a != *old
     }
 

@@ -1,17 +1,16 @@
 //! The always-running part: a tray icon, a global hotkey and a supervised ffmpeg child.
-//! The event loop sleeps between events and wakes every 2 s only to check on ffmpeg and the config file.
+//! The event loop sleeps between events and wakes every 2 s to check the foreground app,
+//! ffmpeg and the config file.
 
 use crate::{
-    config::{Config, Encoder},
+    config::{Config, Encoder, Mode},
+    detect::{self, Gate},
     devices,
     recorder::{self, Recorder},
     sys,
 };
 use anyhow::Result;
-use global_hotkey::{
-    hotkey::HotKey,
-    GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState,
-};
+use global_hotkey::{hotkey::HotKey, GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use std::{
     path::PathBuf,
     process::{Child, Command},
@@ -41,7 +40,7 @@ struct Ids {
     save: MenuId,
     folder: MenuId,
     settings: MenuId,
-    restart: MenuId,
+    pause: MenuId,
     quit: MenuId,
 }
 
@@ -51,9 +50,12 @@ struct App {
     hotkey: Option<HotKey>,
     rec: Option<Recorder>,
     gave_up: bool,
+    paused: bool,
+    gate: Gate,
     stamp: Option<SystemTime>,
     tray: Option<TrayIcon>,
     ids: Option<Ids>,
+    pause_item: Option<MenuItem>,
     proxy: EventLoopProxy<UserEvent>,
     detected: Option<Encoder>,
     saving: Arc<AtomicBool>,
@@ -88,8 +90,14 @@ impl App {
     }
 
     fn set_status(&mut self, s: impl Into<String>) {
-        self.status = s.into();
+        let s = s.into();
+        if s == self.status {
+            return;
+        }
+        self.status = s;
         sys::log(&format!("status: {}", self.status));
+        // The settings window reads this file to show live state.
+        let _ = std::fs::write(Config::dir().join("status.txt"), &self.status);
         if let Some(t) = &self.tray {
             let _ = t.set_tooltip(Some(format!("Clipr - {}", self.status)));
         }
@@ -128,18 +136,35 @@ impl App {
         }
     }
 
+    /// Single place that decides whether ffmpeg should be running right now.
+    fn update_recording(&mut self) {
+        let want = !self.paused && (self.cfg.mode == Mode::Always || self.gate.active);
+        if want {
+            if self.rec.is_none() && !self.gave_up {
+                self.start_recorder();
+            }
+        } else {
+            if self.rec.is_some() {
+                self.rec = None; // stops ffmpeg: no GPU, no disk while idle
+            }
+            if !self.gave_up {
+                self.set_status(if self.paused { "paused" } else { "idle, waiting for a game" });
+            }
+        }
+    }
+
     fn init(&mut self) {
         let menu = Menu::new();
         let save = MenuItem::new("Save clip now", true, None);
         let folder = MenuItem::new("Open clips folder", true, None);
-        let settings = MenuItem::new("Settings...", true, None);
-        let restart = MenuItem::new("Restart recorder", true, None);
+        let settings = MenuItem::new("Open Clipr", true, None);
+        let pause = MenuItem::new("Pause recording", true, None);
         let quit = MenuItem::new("Quit Clipr", true, None);
         let _ = menu.append_items(&[
             &save,
             &folder,
             &settings,
-            &restart,
+            &pause,
             &PredefinedMenuItem::separator(),
             &quit,
         ]);
@@ -147,9 +172,10 @@ impl App {
             save: save.id().clone(),
             folder: folder.id().clone(),
             settings: settings.id().clone(),
-            restart: restart.id().clone(),
+            pause: pause.id().clone(),
             quit: quit.id().clone(),
         });
+        self.pause_item = Some(pause);
         self.tray = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
             .with_tooltip("Clipr - starting")
@@ -158,11 +184,26 @@ impl App {
             .map_err(|e| sys::log(&format!("tray icon failed: {e}")))
             .ok();
         sys::log("init done");
+        self.register_hotkey();
+        // Probe the GPU encoder once now, so starting a game never waits on it.
+        if self.cfg.encoder == Encoder::Auto {
+            let ffmpeg = self.ffmpeg();
+            self.detected = Some(devices::detect_encoder(&ffmpeg));
+        }
+        self.observe_foreground();
+        self.update_recording();
         if self.open_on_start {
             self.open_settings();
         }
-        self.register_hotkey();
-        self.start_recorder();
+    }
+
+    fn observe_foreground(&mut self) {
+        let games = detect::split_list(&self.cfg.game_exes);
+        let ignore = detect::split_list(&self.cfg.ignore_exes);
+        let game_now = sys::foreground()
+            .map(|(exe, full)| detect::is_game(&exe, full, &games, &ignore))
+            .unwrap_or(false);
+        self.gate.update(game_now, Instant::now(), detect::GRACE);
     }
 
     fn tick(&mut self) {
@@ -184,10 +225,16 @@ impl App {
                 self.register_hotkey();
             }
             if restart {
-                self.start_recorder();
+                self.detected = None;
+                self.gave_up = false;
+                if self.rec.is_some() {
+                    self.start_recorder();
+                }
             }
-            return;
         }
+
+        self.observe_foreground();
+
         // Supervise ffmpeg. If it dies within seconds of starting, the settings are bad: don't loop.
         let mut died_fast = None;
         if let Some(r) = self.rec.as_mut() {
@@ -204,6 +251,8 @@ impl App {
             Some(false) => self.start_recorder(),
             None => {}
         }
+
+        self.update_recording();
     }
 
     fn save_clip(&mut self) {
@@ -246,8 +295,13 @@ impl App {
             sys::open_path(self.cfg.output_path());
         } else if e.id == ids.settings {
             self.open_settings();
-        } else if e.id == ids.restart {
-            self.start_recorder();
+        } else if e.id == ids.pause {
+            self.paused = !self.paused;
+            if let Some(p) = &self.pause_item {
+                p.set_text(if self.paused { "Resume recording" } else { "Pause recording" });
+            }
+            self.gave_up = false;
+            self.update_recording();
         } else if e.id == ids.quit {
             return true;
         }
@@ -259,6 +313,7 @@ impl App {
         if let Some(h) = self.hotkey.take() {
             let _ = self.manager.unregister(h);
         }
+        let _ = std::fs::write(Config::dir().join("status.txt"), "Clipr is not running");
         self.tray = None; // removes the icon immediately
     }
 }
@@ -287,8 +342,11 @@ pub fn run(open_settings_on_start: bool) -> Result<()> {
         hotkey: None,
         rec: None,
         gave_up: false,
+        paused: false,
+        gate: Gate::new(),
         tray: None,
         ids: None,
+        pause_item: None,
         proxy,
         detected: None,
         saving: Arc::new(AtomicBool::new(false)),

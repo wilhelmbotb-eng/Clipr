@@ -18,7 +18,7 @@ e.g. gyan.dev "essentials") next to `target\release\clipr.exe`.
 
 ## Use
 
-Run `clipr.exe`. A tray icon appears and recording starts. Default hotkey: **Alt+F10**.
+Run `clipr.exe`: the dashboard opens and a tray icon appears. By default it records only while a fullscreen/borderless game is in the foreground (15 s grace when you alt-tab); idle = ffmpeg off, zero GPU/disk use. Switch to "Always" in settings if you prefer. Default hotkey: **Alt+F10**.
 Tray menu: save clip, open clips folder, settings, restart recorder, quit.
 Clips land in `Videos\Clipr`.
 
