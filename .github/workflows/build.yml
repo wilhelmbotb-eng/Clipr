@@ -1,0 +1,29 @@
+name: build
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release
+      - name: Package with ffmpeg
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo GyanD/codexffmpeg --pattern "*essentials_build.zip" --output ffmpeg.zip
+          Expand-Archive ffmpeg.zip -DestinationPath ff
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item target/release/clipr.exe dist/
+          Copy-Item (Get-ChildItem ff -Recurse -Filter ffmpeg.exe | Select-Object -First 1).FullName dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Clipr-win64
+          path: dist
