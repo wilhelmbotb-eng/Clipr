@@ -339,6 +339,11 @@ fn main() {
     }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        // Opening the app also makes sure the recorder is running; a second recorder exits at once.
+        .setup(|_| {
+            let _ = start_tray();
+            Ok(())
+        })
         .manage(AppState { lib: Mutex::new(lib), sampler: Mutex::new(sampler), cancel_login: Arc::new(AtomicBool::new(false)) })
         .invoke_handler(tauri::generate_handler![
             snapshot,

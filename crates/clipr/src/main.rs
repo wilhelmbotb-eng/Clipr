@@ -34,6 +34,16 @@ fn main() {
         }
     };
 
+    // Start with Windows by default, so the hotkey works without opening anything. Re-registering every
+    // launch also repairs the entry after the app moves or updates. The migrated settings are saved once.
+    {
+        let cfg = clipr_core::config::Config::load();
+        if cfg.autostart {
+            clipr_core::sys::set_autostart(true);
+        }
+        let _ = cfg.save();
+    }
+
     #[cfg(windows)]
     if let Err(e) = tray::run(!tray_only) {
         {

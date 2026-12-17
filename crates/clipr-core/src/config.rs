@@ -105,7 +105,7 @@ pub const DEFAULT_ACCENT: [u8; 3] = [40, 120, 255];
 const LEGACY_ACCENT: [u8; 3] = [255, 196, 0];
 /// Alt+F10 is NVIDIA instant replay, so it is often already taken.
 pub const DEFAULT_HOTKEY: &str = "Ctrl+Shift+C";
-const CONFIG_VERSION: u32 = 2;
+const CONFIG_VERSION: u32 = 3;
 
 impl Default for Config {
     fn default() -> Self {
@@ -135,7 +135,7 @@ impl Default for Config {
             ffmpeg_path: String::new(),
             accent: DEFAULT_ACCENT,
             play_sound: true,
-            autostart: false,
+            autostart: true,
             supabase_url: option_env!("CLIPR_SUPABASE_URL").unwrap_or("").into(),
             supabase_anon_key: option_env!("CLIPR_SUPABASE_ANON_KEY").unwrap_or("").into(),
             config_version: CONFIG_VERSION,
@@ -186,6 +186,8 @@ impl Config {
                 self.supabase_url = option_env!("CLIPR_SUPABASE_URL").unwrap_or("").into();
             }
             self.config_version = CONFIG_VERSION;
+            // Clipping should need nothing but the hotkey, so Clipr starts with Windows (can be turned off).
+            self.autostart = true;
         }
     }
 
@@ -241,11 +243,13 @@ mod tests {
         let mut c = Config { config_version: 0, mode: Mode::Games, hotkey: "Alt+F10".into(), accent: LEGACY_ACCENT, ..Config::default() };
         c.migrate();
         assert_eq!((c.mode, c.hotkey.as_str(), c.accent, c.config_version), (Mode::Always, DEFAULT_HOTKEY, DEFAULT_ACCENT, CONFIG_VERSION));
+        assert!(c.autostart);
         // A user's later choices survive.
         c.mode = Mode::Games;
         c.hotkey = "F8".into();
+        c.autostart = false;
         c.migrate();
-        assert_eq!((c.mode, c.hotkey.as_str()), (Mode::Games, "F8"));
+        assert_eq!((c.mode, c.hotkey.as_str(), c.autostart), (Mode::Games, "F8", false));
     }
 
     #[test]
