@@ -3,6 +3,7 @@ pub mod config;
 pub mod detect;
 pub mod discord;
 pub mod devices;
+pub mod editor;
 pub mod recorder;
 pub mod library;
 pub mod status;

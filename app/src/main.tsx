@@ -1,7 +1,6 @@
 import React from 'react'
 import ReactDOM from 'react-dom/client'
-import '@fontsource-variable/bricolage-grotesque'
-import '@fontsource-variable/instrument-sans'
+import '@fontsource-variable/inter'
 import './styles.css'
 import App from './App'
 import { initApi } from './api'

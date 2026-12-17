@@ -1,6 +1,6 @@
-//! "Sign in with Discord": OAuth2 authorization code flow with PKCE and a loopback redirect.
-//! No client secret is involved (the Discord application must have "Public Client" switched on),
-//! and no token is kept: we read the user's name and avatar once and then forget the token.
+//! "Sign in with Discord" through Supabase Auth: OAuth with PKCE and a loopback redirect.
+//! Nothing but the Discord name and avatar is kept; the Supabase session is discarded after reading it.
+//! Supabase needs `http://127.0.0.1:53682/callback` in Authentication -> URL Configuration -> Redirect URLs.
 
 use crate::config::Config;
 use anyhow::{anyhow, bail, Context, Result};
@@ -16,23 +16,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Register `http://127.0.0.1:53682/callback` as a redirect in the Discord developer portal.
 pub const REDIRECT_PORT: u16 = 53682;
 
-pub struct Endpoints {
-    pub authorize: String,
-    pub token: String,
-    pub me: String,
-}
-
-impl Default for Endpoints {
-    fn default() -> Self {
-        Self {
-            authorize: "https://discord.com/oauth2/authorize".into(),
-            token: "https://discord.com/api/oauth2/token".into(),
-            me: "https://discord.com/api/users/@me".into(),
-        }
-    }
+pub struct Supabase {
+    /// https://<project>.supabase.co
+    pub url: String,
+    /// The public "anon" key. Safe to ship in a desktop app.
+    pub anon_key: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -93,45 +83,40 @@ fn url_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-pub fn auth_url(ep: &Endpoints, client_id: &str, redirect: &str, state: &str, challenge: &str) -> String {
+pub fn auth_url(sb: &Supabase, redirect: &str, challenge: &str) -> String {
     format!(
-        "{}?client_id={}&response_type=code&redirect_uri={}&scope=identify&state={}&code_challenge={}&code_challenge_method=S256",
-        ep.authorize,
-        url_encode(client_id),
+        "{}/auth/v1/authorize?provider=discord&redirect_to={}&code_challenge={}&code_challenge_method=s256",
+        sb.url.trim_end_matches('/'),
         url_encode(redirect),
-        url_encode(state),
         url_encode(challenge)
     )
 }
 
-/// "GET /callback?code=abc&state=xyz HTTP/1.1" -> (code, state). Discord errors become readable messages.
-pub fn parse_callback(request_line: &str) -> Result<(String, String)> {
+/// "GET /callback?code=abc&state=xyz HTTP/1.1" -> code. Errors become readable messages.
+pub fn parse_callback(request_line: &str) -> Result<String> {
     let target = request_line.split_whitespace().nth(1).ok_or_else(|| anyhow!("malformed request"))?;
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     if path != "/callback" {
         bail!("not the callback");
     }
-    let (mut code, mut state, mut error) = (None, None, None);
+    let (mut code, mut error, mut desc) = (None, None, None::<String>);
     for kv in query.split('&') {
         if let Some((k, v)) = kv.split_once('=') {
             match k {
                 "code" => code = Some(url_decode(v)),
-                "state" => state = Some(url_decode(v)),
+                "error_description" => desc = Some(url_decode(v)),
                 "error" => error = Some(url_decode(v)),
                 _ => {}
             }
         }
     }
     if let Some(e) = error {
-        if e == "access_denied" {
+        if e.contains("access_denied") {
             bail!("You cancelled the Discord sign-in");
         }
-        bail!("Discord returned an error: {e}");
+        bail!("Sign-in failed: {}", desc.unwrap_or(e));
     }
-    match (code, state) {
-        (Some(c), Some(s)) => Ok((c, s)),
-        _ => bail!("Discord did not send a sign-in code"),
-    }
+    code.ok_or_else(|| anyhow!("Discord did not send a sign-in code"))
 }
 
 const PAGE: &str = "<!doctype html><meta charset=utf-8><title>Clipr</title><body style=\"font-family:system-ui;background:#0c0c0e;color:#ecebe5;display:grid;place-items:center;height:100vh;margin:0\"><div style=\"text-align:center\"><h1 style=\"margin:0 0 8px\">MSG</h1><p style=\"color:#8c8a83\">You can close this tab and go back to Clipr.</p></div>";
@@ -142,7 +127,7 @@ fn respond(mut s: TcpStream, status: &str, msg: &str) {
 }
 
 /// Waits for the browser to come back to the loopback address.
-pub fn wait_for_callback(listener: &TcpListener, cancel: &AtomicBool, timeout: Duration) -> Result<(String, String)> {
+pub fn wait_for_callback(listener: &TcpListener, cancel: &AtomicBool, timeout: Duration) -> Result<String> {
     listener.set_nonblocking(true)?;
     let deadline = Instant::now() + timeout;
     loop {
@@ -180,96 +165,80 @@ pub fn wait_for_callback(listener: &TcpListener, cancel: &AtomicBool, timeout: D
 }
 
 #[derive(Deserialize)]
-struct TokenResp {
-    access_token: String,
+struct SessionResp {
+    user: SbUser,
 }
-
 #[derive(Deserialize)]
-struct MeResp {
+struct SbUser {
     id: String,
-    username: String,
+    #[serde(default)]
+    user_metadata: Meta,
+}
+#[derive(Deserialize, Default)]
+struct Meta {
+    full_name: Option<String>,
+    name: Option<String>,
+    user_name: Option<String>,
+    preferred_username: Option<String>,
+    avatar_url: Option<String>,
+    provider_id: Option<String>,
+    custom_claims: Option<Claims>,
+}
+#[derive(Deserialize, Default)]
+struct Claims {
     global_name: Option<String>,
-    avatar: Option<String>,
 }
 
 fn http_err(e: ureq::Error) -> anyhow::Error {
     match e {
         ureq::Error::Status(code, r) => {
             let body = r.into_string().unwrap_or_default();
-            anyhow!("Discord answered {code}: {}", body.chars().take(200).collect::<String>())
+            anyhow!("Sign-in server answered {code}: {}", body.chars().take(200).collect::<String>())
         }
-        other => anyhow!("could not reach Discord: {other}"),
+        other => anyhow!("could not reach the sign-in server: {other}"),
     }
 }
 
-fn exchange(ep: &Endpoints, client_id: &str, code: &str, verifier: &str, redirect: &str) -> Result<String> {
-    let t: TokenResp = ureq::post(&ep.token)
+fn exchange(sb: &Supabase, code: &str, verifier: &str) -> Result<DiscordUser> {
+    let r: SessionResp = ureq::post(&format!("{}/auth/v1/token?grant_type=pkce", sb.url.trim_end_matches('/')))
+        .set("apikey", &sb.anon_key)
         .timeout(Duration::from_secs(20))
-        .send_form(&[
-            ("client_id", client_id),
-            ("grant_type", "authorization_code"),
-            ("code", code),
-            ("redirect_uri", redirect),
-            ("code_verifier", verifier),
-        ])
+        .send_json(serde_json::json!({ "auth_code": code, "code_verifier": verifier }))
         .map_err(http_err)?
         .into_json()
-        .context("unexpected token response")?;
-    Ok(t.access_token)
+        .context("unexpected sign-in response")?;
+    let m = r.user.user_metadata;
+    let username = m.user_name.or(m.preferred_username).or_else(|| m.name.clone()).unwrap_or_else(|| "discord user".into());
+    let display = m
+        .custom_claims
+        .and_then(|c| c.global_name)
+        .filter(|n| !n.is_empty())
+        .or(m.full_name)
+        .or(m.name)
+        .unwrap_or_else(|| username.clone());
+    Ok(DiscordUser { id: m.provider_id.unwrap_or(r.user.id), username, display_name: display, avatar_url: m.avatar_url.unwrap_or_default() })
 }
 
-fn fetch_user(ep: &Endpoints, token: &str) -> Result<DiscordUser> {
-    let m: MeResp = ureq::get(&ep.me)
-        .set("Authorization", &format!("Bearer {token}"))
-        .timeout(Duration::from_secs(20))
-        .call()
-        .map_err(http_err)?
-        .into_json()
-        .context("unexpected profile response")?;
-    let avatar_url = match &m.avatar {
-        Some(h) => format!("https://cdn.discordapp.com/avatars/{}/{h}.png?size=128", m.id),
-        None => {
-            let idx = m.id.parse::<u64>().map(|v| (v >> 22) % 6).unwrap_or(0);
-            format!("https://cdn.discordapp.com/embed/avatars/{idx}.png")
-        }
-    };
-    Ok(DiscordUser {
-        display_name: m.global_name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| m.username.clone()),
-        id: m.id,
-        username: m.username,
-        avatar_url,
-    })
-}
-
-/// Runs the whole sign-in on an already-bound listener. `open_browser` receives the Discord URL.
-pub fn login_on(
-    listener: &TcpListener,
-    ep: &Endpoints,
-    client_id: &str,
-    open_browser: &dyn Fn(&str),
-    cancel: &AtomicBool,
-    timeout: Duration,
-) -> Result<DiscordUser> {
+/// Runs the whole sign-in on an already-bound listener. `open_browser` receives the sign-in URL.
+pub fn login_on(listener: &TcpListener, sb: &Supabase, open_browser: &dyn Fn(&str), cancel: &AtomicBool, timeout: Duration) -> Result<DiscordUser> {
+    if sb.url.trim().is_empty() || sb.anon_key.trim().is_empty() {
+        bail!("Sign-in is not set up yet");
+    }
     let port = listener.local_addr()?.port();
     let redirect = format!("http://127.0.0.1:{port}/callback");
     let verifier = random_string(48);
-    let state = random_string(24);
-    open_browser(&auth_url(ep, client_id, &redirect, &state, &pkce_challenge(&verifier)));
-    let (code, got_state) = wait_for_callback(listener, cancel, timeout)?;
-    if got_state != state {
-        bail!("Sign-in was rejected because the security check failed. Try again.");
-    }
-    let token = exchange(ep, client_id, &code, &verifier, &redirect)?;
-    let user = fetch_user(ep, &token)?;
+    open_browser(&auth_url(sb, &redirect, &pkce_challenge(&verifier)));
+    let code = wait_for_callback(listener, cancel, timeout)?;
+    let user = exchange(sb, &code, &verifier)?;
     save(&user)?;
     Ok(user)
 }
 
-pub fn login(client_id: &str, open_browser: &dyn Fn(&str), cancel: &AtomicBool) -> Result<DiscordUser> {
+pub fn login(sb: &Supabase, open_browser: &dyn Fn(&str), cancel: &AtomicBool) -> Result<DiscordUser> {
     cancel.store(false, Ordering::SeqCst);
     let listener = TcpListener::bind(("127.0.0.1", REDIRECT_PORT))
         .map_err(|_| anyhow!("Port {REDIRECT_PORT} is in use. Close other sign-in windows and try again."))?;
-    login_on(&listener, &Endpoints::default(), client_id, open_browser, cancel, Duration::from_secs(180))
+    login_on(&listener, sb, open_browser, cancel, Duration::from_secs(180))
 }
 
 fn profile_path() -> PathBuf {
@@ -301,24 +270,27 @@ mod tests {
         assert_eq!(pkce_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"), "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
     }
 
+    fn sb(url: &str) -> Supabase {
+        Supabase { url: url.into(), anon_key: "anon-key".into() }
+    }
+
     #[test]
     fn callback_parsing() {
-        assert_eq!(parse_callback("GET /callback?code=a%20b&state=xyz HTTP/1.1").unwrap(), ("a b".into(), "xyz".into()));
-        assert!(parse_callback("GET /callback?error=access_denied&state=x HTTP/1.1").unwrap_err().to_string().contains("cancelled"));
+        assert_eq!(parse_callback("GET /callback?code=a%20b HTTP/1.1").unwrap(), "a b");
+        assert!(parse_callback("GET /callback?error=access_denied HTTP/1.1").unwrap_err().to_string().contains("cancelled"));
+        assert!(parse_callback("GET /callback?error=server_error&error_description=Bad+thing HTTP/1.1").unwrap_err().to_string().contains("Bad thing"));
         assert_eq!(parse_callback("GET /favicon.ico HTTP/1.1").unwrap_err().to_string(), "not the callback");
-        assert!(parse_callback("GET /callback?state=x HTTP/1.1").is_err());
+        assert!(parse_callback("GET /callback HTTP/1.1").is_err());
     }
 
     #[test]
-    fn auth_url_is_complete_and_encoded() {
-        let u = auth_url(&Endpoints::default(), "123", "http://127.0.0.1:53682/callback", "st", "ch");
-        assert!(u.starts_with("https://discord.com/oauth2/authorize?client_id=123&response_type=code"));
-        assert!(u.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A53682%2Fcallback"));
-        assert!(u.contains("scope=identify") && u.contains("code_challenge_method=S256") && u.contains("state=st"));
+    fn auth_url_targets_supabase_discord() {
+        let u = auth_url(&sb("https://abc.supabase.co/"), "http://127.0.0.1:53682/callback", "ch");
+        assert!(u.starts_with("https://abc.supabase.co/auth/v1/authorize?provider=discord&redirect_to=http%3A%2F%2F127.0.0.1%3A53682%2Fcallback"));
+        assert!(u.contains("code_challenge=ch") && u.contains("code_challenge_method=s256"));
     }
 
-    /// Tiny HTTP server answering the two Discord endpoints; records the token request body.
-    fn mock_discord() -> (String, Arc<std::sync::Mutex<String>>) {
+    fn mock_supabase() -> (String, Arc<std::sync::Mutex<String>>) {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", l.local_addr().unwrap());
         let seen = Arc::new(std::sync::Mutex::new(String::new()));
@@ -342,11 +314,9 @@ mod tests {
                     }
                 }
                 let text = String::from_utf8_lossy(&data).into_owned();
-                let body = if text.starts_with("POST /token") {
-                    *s2.lock().unwrap() = text.clone();
-                    r#"{"access_token":"tok123","token_type":"Bearer"}"#
-                } else if text.starts_with("GET /me") && text.contains("Bearer tok123") {
-                    r#"{"id":"80351110224678912","username":"fraxz","global_name":"FRAXZ","avatar":"abc123"}"#
+                *s2.lock().unwrap() = text.clone();
+                let body = if text.starts_with("POST /auth/v1/token?grant_type=pkce") {
+                    r#"{"access_token":"t","user":{"id":"uuid-1","user_metadata":{"full_name":"fraxz#0","name":"fraxz","user_name":"fraxz","avatar_url":"https://cdn.discordapp.com/avatars/1/a.png","provider_id":"80351110224678912","custom_claims":{"global_name":"FRAXZ"}}}}"#
                 } else {
                     "{}"
                 };
@@ -357,51 +327,39 @@ mod tests {
     }
 
     #[test]
-    fn full_login_flow_against_mock_discord() {
-        let (base, seen) = mock_discord();
-        let ep = Endpoints { authorize: format!("{base}/authorize"), token: format!("{base}/token"), me: format!("{base}/me") };
+    fn full_login_flow_against_mock_supabase() {
+        let (base, seen) = mock_supabase();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
-        let cancel = AtomicBool::new(false);
-
-        // The "browser": reads state out of the URL it is given and calls back like Discord would.
+        let url_seen = Arc::new(std::sync::Mutex::new(String::new()));
+        let u2 = url_seen.clone();
         let browser = move |url: &str| {
-            let state = url.split("state=").nth(1).unwrap().split('&').next().unwrap().to_string();
+            *u2.lock().unwrap() = url.to_string();
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(200));
                 let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
-                write!(s, "GET /callback?code=CODE42&state={state} HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+                write!(s, "GET /callback?code=CODE42 HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
                 let mut r = String::new();
                 let _ = s.read_to_string(&mut r);
                 assert!(r.contains("200 OK"));
             });
         };
-        let u = login_on(&listener, &ep, "999", &browser, &cancel, Duration::from_secs(10)).unwrap();
-        assert_eq!(u.display_name, "FRAXZ");
-        assert_eq!(u.username, "fraxz");
-        assert_eq!(u.avatar_url, "https://cdn.discordapp.com/avatars/80351110224678912/abc123.png?size=128");
+        let u = login_on(&listener, &sb(&base), &browser, &AtomicBool::new(false), Duration::from_secs(10)).unwrap();
+        assert_eq!((u.display_name.as_str(), u.username.as_str(), u.id.as_str()), ("FRAXZ", "fraxz", "80351110224678912"));
+        assert_eq!(u.avatar_url, "https://cdn.discordapp.com/avatars/1/a.png");
         let req = seen.lock().unwrap().clone();
-        assert!(req.contains("grant_type=authorization_code") && req.contains("code=CODE42") && req.contains("code_verifier="));
-        assert!(req.contains("client_id=999"));
-        assert!(!req.contains("client_secret"));
+        assert!(req.contains("\"auth_code\":\"CODE42\"") && req.contains("code_verifier") && req.to_lowercase().contains("apikey: anon-key"));
+        // The challenge sent to the browser belongs to the verifier sent to the server.
+        let challenge = url_seen.lock().unwrap().split("code_challenge=").nth(1).unwrap().split('&').next().unwrap().to_string();
+        let verifier = req.split("\"code_verifier\":\"").nth(1).unwrap().split('"').next().unwrap();
+        assert_eq!(pkce_challenge(verifier), challenge);
     }
 
     #[test]
-    fn wrong_state_is_rejected() {
-        let ep = Endpoints::default();
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let browser = move |_: &str| {
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(150));
-                let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
-                write!(s, "GET /callback?code=C&state=forged HTTP/1.1\r\n\r\n").unwrap();
-                let mut r = String::new();
-                let _ = s.read_to_string(&mut r);
-            });
-        };
-        let err = login_on(&listener, &ep, "1", &browser, &AtomicBool::new(false), Duration::from_secs(5)).unwrap_err();
-        assert!(err.to_string().contains("security check"), "{err}");
+    fn refuses_when_not_configured() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let e = login_on(&l, &Supabase { url: String::new(), anon_key: String::new() }, &|_| {}, &AtomicBool::new(false), Duration::from_secs(1)).unwrap_err();
+        assert!(e.to_string().contains("not set up"));
     }
 
     #[test]

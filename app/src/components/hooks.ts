@@ -26,15 +26,43 @@ export function usePoll<T>(fn: () => Promise<T>, ms: number, deps: unknown[] = [
   return value
 }
 
+/** The last `n` values of a number that changes over time. Null values are skipped. */
+export function useHistory(value: number | null | undefined, stamp: unknown, n = 40) {
+  const [h, setH] = useState<number[]>([])
+  useEffect(() => {
+    if (value == null) return
+    setH((p) => [...p.slice(-(n - 1)), value])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stamp])
+  return h
+}
+
 export type Toast = (message: string, error?: boolean) => void
+export type ToastItem = { id: number; message: string; error: boolean }
 
 export function useToast() {
-  const [toast, setToast] = useState<{ message: string; error: boolean } | null>(null)
-  const timer = useRef<number>()
+  const [toasts, setToasts] = useState<ToastItem[]>([])
+  const next = useRef(1)
   const show = useCallback<Toast>((message, error = false) => {
-    setToast({ message, error })
-    window.clearTimeout(timer.current)
-    timer.current = window.setTimeout(() => setToast(null), error ? 6000 : 3000)
+    const id = next.current++
+    setToasts((t) => [...t.slice(-2), { id, message, error }])
+    window.setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), error ? 6000 : 3200)
   }, [])
-  return { toast, show }
+  return { toasts, show }
+}
+
+/** A value kept in localStorage when it is available; plain state when it is not. */
+export function useStored<T extends string | boolean>(key: string, initial: T) {
+  const [v, setV] = useState<T>(() => {
+    try {
+      const s = localStorage.getItem(key)
+      if (s !== null) return (typeof initial === 'boolean' ? s === 'true' : s) as T
+    } catch { /* storage unavailable */ }
+    return initial
+  })
+  const set = useCallback((x: T) => {
+    setV(x)
+    try { localStorage.setItem(key, String(x)) } catch { /* ignore */ }
+  }, [key])
+  return [v, set] as const
 }

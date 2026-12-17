@@ -2,7 +2,7 @@
 
 use clipr_core::{
     config::{Config, Encoder},
-    devices,
+    devices, editor,
     discord::{self, DiscordUser},
     library::{Clip, Filters, Library, Query, ScanReport, Storage},
     recorder::{self, EncodeStats, SegInfo},
@@ -112,6 +112,26 @@ async fn delete_clip(state: State<'_, AppState>, id: i64) -> Res<()> {
     lock(&state.lib)?.delete(id).map_err(e2s)
 }
 
+/// Copies the chosen clips into a folder the person picked.
+#[tauri::command]
+async fn export_clips(state: State<'_, AppState>, ids: Vec<i64>, dir: String) -> Res<usize> {
+    lock(&state.lib)?.export(&ids, std::path::Path::new(&dir)).map_err(e2s)
+}
+
+/// Cuts a clip to [start, end] seconds and saves the result next to it as a new clip.
+#[tauri::command]
+async fn trim_clip(state: State<'_, AppState>, id: i64, start: f64, end: f64, exact: bool) -> Res<String> {
+    let src = lock(&state.lib)?.path(id).map_err(e2s)?;
+    let cfg = Config::load();
+    let ffmpeg = recorder::resolve_ffmpeg(&cfg);
+    let mode = if exact { editor::TrimMode::Exact } else { editor::TrimMode::Instant };
+    let out = tauri::async_runtime::spawn_blocking(move || editor::trim(&ffmpeg, &src, start, end, mode).map_err(e2s))
+        .await
+        .map_err(e2s)??;
+    let _ = lock(&state.lib)?.scan(std::path::Path::new(&cfg.output_dir), &recorder::resolve_ffmpeg(&cfg));
+    Ok(out.to_string_lossy().into_owned())
+}
+
 #[tauri::command]
 async fn reveal_clip(state: State<'_, AppState>, id: i64) -> Res<()> {
     let p: PathBuf = lock(&state.lib)?.path(id).map_err(e2s)?;
@@ -207,12 +227,12 @@ async fn discord_user() -> Option<DiscordUser> {
 #[tauri::command]
 async fn discord_login(state: State<'_, AppState>) -> Res<DiscordUser> {
     let cfg = Config::load();
-    let id = cfg.discord_client_id.trim().to_string();
-    if id.is_empty() {
-        return Err("Enter your Discord application ID first".into());
+    let sb = discord::Supabase { url: cfg.supabase_url.trim().to_string(), anon_key: cfg.supabase_anon_key.trim().to_string() };
+    if sb.url.is_empty() || sb.anon_key.is_empty() {
+        return Err("Sign-in is not set up in this build yet".into());
     }
     let cancel = state.cancel_login.clone();
-    tauri::async_runtime::spawn_blocking(move || discord::login(&id, &|url| sys::open_url(url), &cancel).map_err(e2s))
+    tauri::async_runtime::spawn_blocking(move || discord::login(&sb, &|url| sys::open_url(url), &cancel).map_err(e2s))
         .await
         .map_err(e2s)?
 }
@@ -309,6 +329,8 @@ fn main() {
             rename_clip,
             delete_clip,
             reveal_clip,
+            export_clips,
+            trim_clip,
             get_config,
             save_config,
             list_audio_devices,

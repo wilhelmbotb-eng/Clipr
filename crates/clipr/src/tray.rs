@@ -65,26 +65,25 @@ struct App {
     open_on_start: bool,
     game_exe: Option<String>,
     last_pub: Option<Status>,
+    /// 0 = as configured, 1 = gdigrab capture, 2 = gdigrab + CPU encoder. Moves up when ffmpeg dies at once.
+    fallback: u8,
+    hotkey_error: Option<String>,
+    last_saved: Option<String>,
+    saved_count: u32,
+    save_error: Option<String>,
 }
 
-fn make_icon(accent: [u8; 3]) -> Icon {
-    let n = 32u32;
-    let c = (n as f32 - 1.0) / 2.0;
-    let mut px = Vec::with_capacity((n * n * 4) as usize);
-    for y in 0..n {
-        for x in 0..n {
-            let d = ((x as f32 - c).powi(2) + (y as f32 - c).powi(2)).sqrt();
-            let (r, g, b, a) = if d <= 6.0 || (12.0..=15.0).contains(&d) {
-                (accent[0], accent[1], accent[2], 255)
-            } else if d < 12.0 {
-                (18, 18, 20, 255)
-            } else {
-                (0, 0, 0, 0)
-            };
-            px.extend_from_slice(&[r, g, b, a]);
-        }
-    }
-    Icon::from_rgba(px, n, n).expect("icon")
+/// The Clipr mark on a dark tile, so it reads on light and dark taskbars. 32x32 RGBA, generated from the logo.
+fn make_icon(_accent: [u8; 3]) -> Icon {
+    Icon::from_rgba(include_bytes!("../assets/tray.rgba").to_vec(), 32, 32).expect("icon")
+}
+
+/// Last line ffmpeg wrote before it stopped, for a readable error.
+fn ffmpeg_tail() -> String {
+    std::fs::read_to_string(Config::dir().join("ffmpeg.log"))
+        .ok()
+        .and_then(|t| t.lines().rev().find(|l| !l.trim().is_empty()).map(|l| l.trim().to_string()))
+        .unwrap_or_else(|| "see ffmpeg.log in the Clipr settings folder".into())
 }
 
 impl App {
@@ -132,6 +131,11 @@ impl App {
             fps: self.cfg.fps,
             ffmpeg_pid: self.rec.as_ref().map(|r| r.pid()),
             tray_pid: std::process::id(),
+            hotkey: self.cfg.hotkey.clone(),
+            hotkey_error: self.hotkey_error.clone(),
+            last_saved: self.last_saved.clone(),
+            saved_count: self.saved_count,
+            save_error: self.save_error.clone(),
         };
         if self.last_pub.as_ref() != Some(&st) {
             st.write();
@@ -143,27 +147,43 @@ impl App {
         if let Some(h) = self.hotkey.take() {
             let _ = self.manager.unregister(h);
         }
-        match HotKey::from_str(&self.cfg.hotkey) {
+        self.hotkey_error = match HotKey::from_str(&self.cfg.hotkey) {
             Ok(h) => match self.manager.register(h) {
-                Ok(()) => self.hotkey = Some(h),
-                Err(_) => self.set_status(format!("hotkey {} is taken by another app", self.cfg.hotkey)),
+                Ok(()) => {
+                    self.hotkey = Some(h);
+                    sys::log(&format!("hotkey {} registered", self.cfg.hotkey));
+                    None
+                }
+                Err(e) => {
+                    sys::log(&format!("hotkey {} failed: {e}", self.cfg.hotkey));
+                    Some(format!("{} is already used by another program. Pick a different hotkey.", self.cfg.hotkey))
+                }
             },
-            Err(_) => self.set_status("invalid hotkey in settings"),
-        }
+            Err(_) => Some(format!("{} is not a valid hotkey.", self.cfg.hotkey)),
+        };
+        self.publish();
     }
 
     fn start_recorder(&mut self) {
         self.rec = None; // Drop stops ffmpeg
         self.gave_up = false;
         let ffmpeg = self.ffmpeg();
-        let enc = match self.cfg.encoder {
+        let mut cfg = self.cfg.clone();
+        let mut enc = match cfg.encoder {
             Encoder::Auto => *self.detected.get_or_insert_with(|| devices::detect_encoder(&ffmpeg)),
             e => e,
         };
-        match Recorder::start(&self.cfg, &ffmpeg, enc) {
+        if self.fallback >= 1 {
+            cfg.capture = clipr_core::config::Capture::Gdigrab;
+        }
+        if self.fallback >= 2 {
+            enc = Encoder::Cpu;
+        }
+        match Recorder::start(&cfg, &ffmpeg, enc) {
             Ok(r) => {
                 self.rec = Some(r);
-                self.set_status(format!("recording last {}s ({})", self.cfg.clip_seconds, enc.label()));
+                let note = if self.fallback > 0 { " [compatibility mode]" } else { "" };
+                self.set_status(format!("recording last {}s ({}){note}", self.cfg.clip_seconds, enc.label()));
             }
             Err(e) => {
                 self.gave_up = true;
@@ -285,6 +305,7 @@ impl App {
             if restart {
                 self.detected = None;
                 self.gave_up = false;
+                self.fallback = 0;
                 if self.rec.is_some() {
                     self.start_recorder();
                 }
@@ -301,10 +322,16 @@ impl App {
             }
         }
         match died_fast {
+            Some(true) if self.fallback < 2 => {
+                // Probably the capture method or encoder does not work on this PC: try the safer one.
+                self.fallback += 1;
+                sys::log(&format!("ffmpeg died at once, retrying with fallback {}: {}", self.fallback, ffmpeg_tail()));
+                self.start_recorder();
+            }
             Some(true) => {
                 self.rec = None;
                 self.gave_up = true;
-                self.set_status("recorder stopped, see ffmpeg.log in the Clipr config folder");
+                self.set_status(format!("Recording could not start: {}", ffmpeg_tail()));
             }
             Some(false) => self.start_recorder(),
             None => {}
@@ -325,9 +352,11 @@ impl App {
 
     fn save_clip(&mut self) {
         if self.rec.is_none() {
-            self.set_status("not recording, nothing to save");
+            self.save_error = Some(if self.paused { "Recording is paused. Resume it first.".into() } else { "Not recording yet, so there is nothing to save.".into() });
+            self.publish();
             return;
         }
+        self.save_error = None;
         if self.saving.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -418,6 +447,11 @@ pub fn run(open_settings_on_start: bool) -> Result<()> {
         open_on_start: open_settings_on_start,
         game_exe: None,
         last_pub: None,
+        fallback: 0,
+        hotkey_error: None,
+        last_saved: None,
+        saved_count: 0,
+        save_error: None,
     };
 
     event_loop.run(move |event, _, flow| {
@@ -442,9 +476,17 @@ pub fn run(open_settings_on_start: bool) -> Result<()> {
                         sys::beep();
                     }
                     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    app.last_saved = Some(name.clone());
+                    app.saved_count += 1;
+                    app.save_error = None;
                     app.set_status(format!("saved {name}"));
+                    app.publish();
                 }
-                Err(e) => app.set_status(format!("save failed: {e}")),
+                Err(e) => {
+                    app.save_error = Some(e.clone());
+                    app.set_status(format!("save failed: {e}"));
+                    app.publish();
+                }
             },
             _ => {}
         }

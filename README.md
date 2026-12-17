@@ -55,3 +55,11 @@ Updates only work if the releases are publicly downloadable.
 
 Create an application at discord.com/developers, enable **Public Client** under OAuth2, add
 `http://127.0.0.1:53682/callback` as a redirect, and paste the Application ID in Settings > Account.
+
+
+## Simple by design (0.2.x)
+
+- Clipr records continuously while it runs, so the hotkey works anywhere. Turn on "Only record while a game is open" in Settings to change that.
+- Default hotkey: Ctrl+Shift+C. Change it in Settings by clicking the box and pressing the keys. The app shows whether Windows accepted it.
+- If ffmpeg can't start with the fast capture method, Clipr falls back to a compatibility mode by itself.
+- Sign in with Discord goes through Supabase. Enable the Discord provider in your Supabase project, add `http://127.0.0.1:53682/callback` under Authentication > URL Configuration > Redirect URLs, then put `supabase_url` and `supabase_anon_key` in `%APPDATA%\Clipr\config.toml` (or set the `CLIPR_SUPABASE_URL` variable and `CLIPR_SUPABASE_ANON_KEY` secret in the GitHub repo so builds include them).

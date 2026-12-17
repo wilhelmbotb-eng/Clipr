@@ -380,14 +380,69 @@ impl Library {
     pub fn path(&self, id: i64) -> Result<PathBuf> {
         self.path_of(id)
     }
+
+    /// Copies clips into `dir`, never overwriting: a name that is taken becomes `Name (2).mp4`.
+    /// Returns how many were copied.
+    pub fn export(&self, ids: &[i64], dir: &Path) -> Result<usize> {
+        fs::create_dir_all(dir).context("could not open the export folder")?;
+        let mut n = 0;
+        for id in ids {
+            let src = self.path_of(*id)?;
+            let stem = src.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Clip".into());
+            let mut dst = dir.join(format!("{stem}.mp4"));
+            let mut k = 2;
+            while dst.exists() {
+                dst = dir.join(format!("{stem} ({k}).mp4"));
+                k += 1;
+            }
+            fs::copy(&src, &dst).with_context(|| format!("could not copy {stem}"))?;
+            n += 1;
+        }
+        Ok(n)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    struct TmpDir(PathBuf);
+    impl TmpDir {
+        fn new() -> Self {
+            let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+            let p = std::env::temp_dir().join(format!("clipr-test-{}-{n}", std::process::id()));
+            fs::create_dir_all(&p).unwrap();
+            TmpDir(p)
+        }
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+    impl Drop for TmpDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
     fn ffmpeg_ok() -> bool {
         Command::new("ffmpeg").arg("-version").output().is_ok()
+    }
+
+    #[test]
+    fn export_copies_without_overwriting() {
+        let d = TmpDir::new();
+        let clips = d.path().join("clips");
+        fs::create_dir_all(&clips).unwrap();
+        let lib = Library::open_at(&d.path().join("l.db"), &d.path().join("t")).unwrap();
+        fs::write(clips.join("A.mp4"), b"data").unwrap();
+        lib.conn.execute("INSERT INTO clips (path,name,created,duration,size,width,height,favorite,tags) VALUES (?,?,?,?,?,?,?,?,?)",
+            params![clips.join("A.mp4").to_string_lossy(), "A", 1, 1.0, 4, 1, 1, 0, ""]).unwrap();
+        let id = lib.conn.last_insert_rowid();
+        let out = d.path().join("out");
+        assert_eq!(lib.export(&[id], &out).unwrap(), 1);
+        assert_eq!(lib.export(&[id], &out).unwrap(), 1);
+        assert!(out.join("A.mp4").exists() && out.join("A (2).mp4").exists());
+        assert!(lib.export(&[999], &out).is_err());
     }
 
     #[test]

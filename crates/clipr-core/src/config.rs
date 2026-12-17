@@ -66,7 +66,7 @@ pub struct Config {
     pub game_exes: String,
     /// Comma-separated exe names that never count, even when fullscreen.
     pub ignore_exes: String,
-    /// Global hotkey that saves the clip, e.g. "Alt+F10".
+    /// Global hotkey that saves the clip, e.g. "Ctrl+Shift+C".
     pub hotkey: String,
     /// How many seconds each saved clip contains.
     pub clip_seconds: u32,
@@ -90,12 +90,22 @@ pub struct Config {
     pub accent: [u8; 3],
     pub play_sound: bool,
     pub autostart: bool,
-    /// Discord application (client) ID used for "Sign in with Discord".
-    pub discord_client_id: String,
+    /// Supabase project URL and public anon key, used by "Sign in with Discord".
+    pub supabase_url: String,
+    pub supabase_anon_key: String,
+    /// Bumped when defaults change, so `load` can migrate old files once.
+    pub config_version: u32,
     pub auto_update_check: bool,
     /// GitHub "owner/repo" that publishes releases. Empty = the official one.
     pub update_repo: String,
 }
+
+/// Clipr blue. Configs saved before the redesign hold the old gold; `load` swaps it.
+pub const DEFAULT_ACCENT: [u8; 3] = [40, 120, 255];
+const LEGACY_ACCENT: [u8; 3] = [255, 196, 0];
+/// Alt+F10 is NVIDIA instant replay, so it is often already taken.
+pub const DEFAULT_HOTKEY: &str = "Ctrl+Shift+C";
+const CONFIG_VERSION: u32 = 2;
 
 impl Default for Config {
     fn default() -> Self {
@@ -103,10 +113,10 @@ impl Default for Config {
             .and_then(|d| d.video_dir().map(|p| p.to_path_buf()))
             .unwrap_or_else(std::env::temp_dir);
         Self {
-            mode: Mode::Games,
+            mode: Mode::Always,
             game_exes: String::new(),
             ignore_exes: "explorer.exe, chrome.exe, msedge.exe, firefox.exe, vlc.exe, clipr.exe, applicationframehost.exe, searchhost.exe, shellexperiencehost.exe".into(),
-            hotkey: "Alt+F10".into(),
+            hotkey: DEFAULT_HOTKEY.into(),
             clip_seconds: 30,
             fps: 60,
             bitrate_mbps: 20,
@@ -123,10 +133,12 @@ impl Default for Config {
                 .to_string_lossy()
                 .into_owned(),
             ffmpeg_path: String::new(),
-            accent: [255, 196, 0],
+            accent: DEFAULT_ACCENT,
             play_sound: true,
             autostart: false,
-            discord_client_id: String::new(),
+            supabase_url: option_env!("CLIPR_SUPABASE_URL").unwrap_or("").into(),
+            supabase_anon_key: option_env!("CLIPR_SUPABASE_ANON_KEY").unwrap_or("").into(),
+            config_version: CONFIG_VERSION,
             auto_update_check: true,
             update_repo: String::new(),
         }
@@ -150,10 +162,31 @@ impl Config {
 
     /// Reads the config; falls back to defaults if missing or broken.
     pub fn load() -> Self {
-        fs::read_to_string(Self::path())
+        let mut cfg: Self = fs::read_to_string(Self::path())
             .ok()
             .and_then(|s| toml::from_str(&s).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        cfg.migrate();
+        cfg
+    }
+
+    /// One-time fixes for files written by older versions.
+    fn migrate(&mut self) {
+        if self.accent == LEGACY_ACCENT {
+            self.accent = DEFAULT_ACCENT;
+        }
+        if self.config_version < CONFIG_VERSION {
+            // Earlier builds only recorded while a game was detected, so pressing the hotkey
+            // anywhere else silently did nothing. Recording always is the one that just works.
+            self.mode = Mode::Always;
+            if self.hotkey.eq_ignore_ascii_case("alt+f10") {
+                self.hotkey = DEFAULT_HOTKEY.into();
+            }
+            if self.supabase_url.is_empty() {
+                self.supabase_url = option_env!("CLIPR_SUPABASE_URL").unwrap_or("").into();
+            }
+            self.config_version = CONFIG_VERSION;
+        }
     }
 
     /// Like `load`, but writes the defaults to disk on first run so the file can be edited by hand.
@@ -178,7 +211,9 @@ impl Config {
         a.accent = old.accent;
         a.play_sound = old.play_sound;
         a.autostart = old.autostart;
-        a.discord_client_id = old.discord_client_id.clone();
+        a.supabase_url = old.supabase_url.clone();
+        a.supabase_anon_key = old.supabase_anon_key.clone();
+        a.config_version = old.config_version;
         a.auto_update_check = old.auto_update_check;
         a.update_repo = old.update_repo.clone();
         a.hotkey = old.hotkey.clone();
@@ -200,6 +235,18 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_configs_are_migrated_once() {
+        let mut c = Config { config_version: 0, mode: Mode::Games, hotkey: "Alt+F10".into(), accent: LEGACY_ACCENT, ..Config::default() };
+        c.migrate();
+        assert_eq!((c.mode, c.hotkey.as_str(), c.accent, c.config_version), (Mode::Always, DEFAULT_HOTKEY, DEFAULT_ACCENT, CONFIG_VERSION));
+        // A user's later choices survive.
+        c.mode = Mode::Games;
+        c.hotkey = "F8".into();
+        c.migrate();
+        assert_eq!((c.mode, c.hotkey.as_str()), (Mode::Games, "F8"));
+    }
 
     #[test]
     fn roundtrip() {

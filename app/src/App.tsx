@@ -1,26 +1,55 @@
-import { useCallback, useEffect, useState } from 'react'
-import { api, errText, type Config, type DiscordUser, type UpdateInfo } from './api'
-import { ClipsIcon, HomeIcon, Mark, SettingsIcon } from './components/Icons'
-import { useToast } from './components/hooks'
+import { listen } from '@tauri-apps/api/event'
+import { ArrowUpCircle, Film, Home as HomeIcon, PanelLeftClose, PanelLeftOpen, Settings as SettingsIcon, type LucideIcon } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { api, errText, inTauri, type Config, type DiscordUser, type UpdateInfo } from './api'
+import { Logo } from './components/Icons'
+import { usePoll, useStored, useToast } from './components/hooks'
+import { Toasts } from './components/ui'
 import Clips from './pages/Clips'
 import Home from './pages/Home'
 import Settings from './pages/Settings'
-import { listen } from '@tauri-apps/api/event'
-import { inTauri } from './api'
 
-type Page = 'home' | 'clips' | 'settings'
+export type Page = 'home' | 'clips' | 'settings'
+export type Go = (p: Page, o?: { open?: number }) => void
 
+const mix = (c: number, t: number) => Math.round(c + (255 - c) * t)
+
+/** Applies the accent colour. The default blue uses the exact brand pair; custom colours get a lighter partner. */
 export function applyAccent(a: Config['accent']) {
   const r = document.documentElement.style
+  const def = a[0] === 40 && a[1] === 120 && a[2] === 255
+  const [r2, g2, b2] = def ? [85, 160, 255] : [mix(a[0], 0.3), mix(a[1], 0.3), mix(a[2], 0.3)]
   r.setProperty('--accent', `rgb(${a[0]} ${a[1]} ${a[2]})`)
+  r.setProperty('--accent-2', `rgb(${r2} ${g2} ${b2})`)
+  r.setProperty('--accent-hover', `rgb(${mix(a[0], 0.12)} ${mix(a[1], 0.12)} ${mix(a[2], 0.12)})`)
+  r.setProperty('--accent-soft', `rgb(${a[0]} ${a[1]} ${a[2]} / 0.14)`)
   const lum = (0.299 * a[0] + 0.587 * a[1] + 0.114 * a[2]) / 255
-  r.setProperty('--accent-ink', lum > 0.55 ? '#16120a' : '#ffffff')
+  r.setProperty('--accent-ink', lum > 0.62 ? '#0b0d10' : '#ffffff')
 }
+
+const nav: [Page, string, LucideIcon][] = [
+  ['home', 'Home', HomeIcon],
+  ['clips', 'My clips', Film],
+  ['settings', 'Settings', SettingsIcon],
+]
 
 export default function App() {
   const [page, setPage] = useState<Page>('home')
   const [openId, setOpenId] = useState<number | null>(null)
-  const { toast, show } = useToast()
+  const [collapsed, setCollapsed] = useStored('clipr.sidebar.collapsed', typeof window !== 'undefined' && window.innerWidth < 1100)
+  const { toasts, show } = useToast()
+  const snap = usePoll(api.snapshot, 1000)
+  // Tell the person when a clip is saved, wherever they are in the app.
+  const seen = useRef<{ count: number; err: string | null } | null>(null)
+  useEffect(() => {
+    const st = snap?.status
+    if (!st) return
+    const prev = seen.current
+    seen.current = { count: st.saved_count, err: st.save_error }
+    if (!prev) return
+    if (st.saved_count > prev.count && st.last_saved) show(`Clip saved: ${st.last_saved}`)
+    else if (st.save_error && st.save_error !== prev.err) show(st.save_error, true)
+  }, [snap, show])
   const [user, setUser] = useState<DiscordUser | null>(null)
   const [update, setUpdate] = useState<UpdateInfo | null>(null)
   const [updating, setUpdating] = useState<number | null>(null)
@@ -62,29 +91,45 @@ export default function App() {
     }
   }
 
-  const open = (id: number) => { setOpenId(id); setPage('clips') }
-  const nav: [Page, string, JSX.Element][] = [['home', 'Home', <HomeIcon />], ['clips', 'My clips', <ClipsIcon />], ['settings', 'Settings', <SettingsIcon />]]
-  const clearInitial = useCallback(() => setOpenId(null), [])
+  const go = useCallback<Go>((p, o) => {
+    if (o?.open != null) setOpenId(o.open)
+    setPage(p)
+  }, [])
+  const clearOpen = useCallback(() => setOpenId(null), [])
 
   return (
     <div className="shell">
-      <nav className="rail" aria-label="Main">
-        <Mark />
-        {nav.map(([id, label, icon]) => (
-          <button key={id} className="rail-btn" aria-current={page === id ? 'page' : undefined} onClick={() => setPage(id)}>
-            {icon}
-            {label}
+      <aside className={`side${collapsed ? ' collapsed' : ''}`}>
+        <div className="brand"><Logo /></div>
+        <nav className="nav" aria-label="Main">
+          {nav.map(([id, label, Icon]) => (
+            <button key={id} className="nav-btn" aria-current={page === id ? 'page' : undefined} onClick={() => go(id)} data-tip={label} data-tip-pos="right" data-tip-collapsed>
+              <Icon />
+              <span className="label">{label}</span>
+              {id === 'settings' && update && <i className="nav-dot" aria-label="Update available" />}
+            </button>
+          ))}
+        </nav>
+        <div className="side-spacer" />
+        <div className="side-foot">
+          <button className="nav-btn profile" onClick={() => go('settings')} data-tip={user ? user.display_name : 'Sign in with Discord'} data-tip-pos="right" data-tip-collapsed>
+            {user?.avatar_url ? <img className="avatar" src={user.avatar_url} alt="" /> : <span className="avatar">{user ? user.display_name.slice(0, 1).toUpperCase() : '?'}</span>}
+            <span className="who label">
+              <b>{user ? user.display_name : 'Sign in'}</b>
+              <span>{user ? 'Discord' : 'with Discord'}</span>
+            </span>
           </button>
-        ))}
-        <div className="rail-spacer" />
-        <button className="rail-btn" title={user ? user.display_name : 'Sign in with Discord'} onClick={() => { setPage('settings'); setTimeout(() => document.getElementById('account')?.scrollIntoView(), 50) }}>
-          {user?.avatar_url ? <img className="avatar" src={user.avatar_url} alt="" /> : <span className="avatar">{user ? user.display_name.slice(0, 1).toUpperCase() : '?'}</span>}
-          {user ? 'Profile' : 'Sign in'}
-        </button>
-      </nav>
+          <button className="nav-btn" onClick={() => setCollapsed(!collapsed)} aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} data-tip={collapsed ? 'Expand' : 'Collapse'} data-tip-pos="right" data-tip-collapsed>
+            {collapsed ? <PanelLeftOpen /> : <PanelLeftClose />}
+            <span className="label">Collapse</span>
+          </button>
+        </div>
+      </aside>
+
       <main className="main">
-        {update && page !== 'settings' && (
+        {update && (
           <div className="banner" role="status">
+            <ArrowUpCircle />
             {updating === null ? (
               <>
                 <p><b>Clipr {update.version}</b> is ready to install.</p>
@@ -99,11 +144,11 @@ export default function App() {
             )}
           </div>
         )}
-        {page === 'home' && <Home toast={show} openClip={open} go={setPage} />}
-        {page === 'clips' && <Clips toast={show} initialId={openId} clearInitial={clearInitial} />}
-        {page === 'settings' && <Settings toast={show} user={user} setUser={setUser} update={update} installUpdate={install} updating={updating} checkUpdate={checkUpdate} applyAccent={applyAccent} version={version} />}
+        {page === 'home' && <Home toast={show} go={go} user={user} snap={snap} />}
+        {page === 'clips' && <Clips toast={show} go={go} initialId={openId} clearInitial={clearOpen} />}
+        {page === 'settings' && <Settings toast={show} snap={snap} user={user} setUser={setUser} update={update} installUpdate={install} checkUpdate={checkUpdate} version={version} />}
       </main>
-      {toast && <div className={`toast${toast.error ? ' err' : ''}`} role="status">{toast.message}</div>}
+      <Toasts items={toasts} />
     </div>
   )
 }

@@ -1,57 +1,49 @@
-import { useEffect, useState } from 'react'
-import { api, errText, type Clip, type Snapshot } from '../api'
+import { Save, TriangleAlert, Video } from 'lucide-react'
+import { useCallback, useEffect, useState } from 'react'
+import { api, emptyQuery, errText, type Clip, type DiscordUser, type Snapshot } from '../api'
+import type { Go } from '../App'
 import ClipCard from '../components/ClipCard'
-import { usePoll, type Toast } from '../components/hooks'
-import Ribbon from '../components/Ribbon'
+import type { Toast } from '../components/hooks'
+import Timeline from '../components/Timeline'
+import { ClipSkeletons, Empty } from '../components/ui'
 
-type Props = { toast: Toast; openClip: (id: number) => void; go: (p: 'clips') => void }
+type Props = { toast: Toast; go: Go; user: DiscordUser | null; snap: Snapshot | null }
 
-function headline(s: Snapshot | null) {
-  if (!s) return { text: 'Connecting…', state: 'idle', sub: '' }
+function describe(s: Snapshot | null) {
+  if (!s) return { pill: 'Connecting', kind: '', text: 'Checking the recorder…' }
   const st = s.status
-  if (!st) return { text: 'Recorder is off', state: 'error', sub: 'Start it to begin keeping a replay buffer.' }
-  const sub = `Keeps the last ${st.clip_seconds} seconds. Press your hotkey to save them.`
-  switch (st.state) {
-    case 'recording': return { text: st.game ? `Recording ${st.game}` : 'Recording', state: 'recording', sub }
-    case 'paused': return { text: 'Paused', state: 'paused', sub: 'Recording is paused. Nothing is being kept.' }
-    case 'error': return { text: 'Recorder stopped', state: 'error', sub: st.message }
-    default: return { text: 'Waiting for a game', state: 'idle', sub: 'Recording starts when a game is in the foreground, so nothing runs on the desktop.' }
-  }
+  if (!st) return { pill: 'Not running', kind: 'err', text: 'The recorder is not running.' }
+  if (st.state === 'recording') return { pill: 'Recording', kind: 'rec', text: st.game ? `Recording ${st.game}` : 'Recording your screen' }
+  if (st.state === 'paused') return { pill: 'Paused', kind: 'paused', text: 'Recording is paused.' }
+  if (st.state === 'error') return { pill: 'Stopped', kind: 'err', text: st.message || 'Recording stopped.' }
+  return { pill: 'Waiting', kind: '', text: st.message || 'Waiting for a game.' }
 }
 
-export default function Home({ toast, openClip, go }: Props) {
-  const snap = usePoll(api.snapshot, 1000)
-  const [recent, setRecent] = useState<Clip[]>([])
-
-  useEffect(() => {
-    let live = true
-    const load = async () => {
-      try {
-        await api.scan()
-        const c = await api.clips({ search: '', game: null, tag: null, favorites_only: false, since: null, sort: 'newest' })
-        if (live) setRecent(c.slice(0, 4))
-      } catch {
-        /* shown on the clips page */
-      }
-    }
-    load()
-    const t = setInterval(load, 5000)
-    return () => {
-      live = false
-      clearInterval(t)
+export default function Home({ toast, go, user, snap }: Props) {
+  const [recent, setRecent] = useState<Clip[] | null>(null)
+  const load = useCallback(async () => {
+    try {
+      await api.scan()
+      setRecent((await api.clips(emptyQuery)).slice(0, 4))
+    } catch {
+      setRecent((r) => r ?? [])
     }
   }, [])
+  useEffect(() => {
+    load()
+    const t = setInterval(load, 4000)
+    return () => clearInterval(t)
+  }, [load])
 
-  const h = headline(snap)
   const st = snap?.status ?? null
   const recording = st?.state === 'recording'
-  const t = snap?.telemetry
-  const enc = snap?.encode
+  const d = describe(snap)
+  const clipSeconds = snap?.clip_seconds ?? 30
+  const hotkey = st?.hotkey ?? ''
 
-  const send = async (name: 'save' | 'pause', ok: string) => {
+  const save = async () => {
     try {
-      await api.command(name)
-      toast(ok)
+      await api.command('save')
     } catch (e) {
       toast(errText(e), true)
     }
@@ -59,42 +51,50 @@ export default function Home({ toast, openClip, go }: Props) {
 
   return (
     <div className="page">
-      <div className="hero">
+      <div className="page-head">
         <div>
-          <h1><span className={`dot ${h.state}`} />{h.text}</h1>
-          <p className="sub">{h.sub}{recording && st?.encoder ? ` Encoding with ${st.encoder}.` : ''}</p>
+          <h1>{user ? `Welcome back, ${user.display_name}` : 'Clipr'}</h1>
+          <p className="sub">{recording ? `Press ${hotkey || 'your hotkey'} to save the last ${clipSeconds} seconds.` : d.text}</p>
         </div>
-        <div className="actions">
-          {!st && <button className="btn primary" onClick={() => api.launchRecorder().then(() => toast('Starting the recorder')).catch((e) => toast(errText(e), true))}>Start recorder</button>}
-          {st && <button className="btn" onClick={() => send('pause', st.state === 'paused' ? 'Resuming' : 'Pausing')}>{st.state === 'paused' ? 'Resume' : 'Pause'}</button>}
-          <button className="btn primary" disabled={!recording} onClick={() => send('save', 'Saving your clip')}>Save clip</button>
-        </div>
+        <button className="btn primary bigsave" disabled={!recording} onClick={save}>
+          <Save /> Save clip {hotkey && <span className="kbd">{hotkey}</span>}
+        </button>
       </div>
 
-      <Ribbon buffer={snap?.buffer ?? []} clipSeconds={snap?.clip_seconds ?? 30} recording={recording} emptyText={st?.state === 'paused' ? 'Paused' : st ? 'The buffer fills while a game is running' : 'Recorder is off'} />
+      {st?.hotkey_error && (
+        <div className="alert" role="alert">
+          <TriangleAlert />
+          <p>{st.hotkey_error}</p>
+          <button className="btn small" onClick={() => go('settings')}>Change hotkey</button>
+        </div>
+      )}
+      {!st && snap && (
+        <div className="alert" role="alert">
+          <TriangleAlert />
+          <p>The recorder is not running, so nothing can be saved.</p>
+          <button className="btn small" onClick={() => api.launchRecorder().then(() => toast('Starting the recorder')).catch((e) => toast(errText(e), true))}>Start recorder</button>
+        </div>
+      )}
 
-      <div className="stats">
-        <div className="stat"><b>{enc ? enc.fps.toFixed(0) : '–'}<small>/ {snap?.fps ?? 60} fps</small></b><span>Frame rate</span></div>
-        <div className="stat"><b>{enc && enc.bitrate_kbps ? (enc.bitrate_kbps / 1000).toFixed(1) : '–'}<small>Mbps</small></b><span>Bitrate</span></div>
-        <div className="stat"><b>{enc ? enc.dropped : '–'}</b><span>Dropped frames</span></div>
-        <div className="stat"><b>{t?.gpu != null ? t.gpu : 'n/a'}{t?.gpu != null && <small>%</small>}</b><span>{t?.gpu != null ? `GPU, encoder ${t.gpu_encoder}%` : 'GPU (NVIDIA only)'}</span></div>
-        <div className="stat"><b>{t ? t.clipr_cpu.toFixed(1) : '–'}<small>%</small></b><span>CPU used by Clipr</span></div>
-        <div className="stat"><b>{t ? t.clipr_mem_mb.toFixed(0) : '–'}<small>MB</small></b><span>Memory used by Clipr</span></div>
-        <div className="stat"><b>{t ? t.disk_free_gb.toFixed(0) : '–'}<small>GB</small></b><span>Free on the clips drive</span></div>
-      </div>
+      <section className="card rec-panel" aria-label="Recording">
+        <div className="rec-top">
+          <div className="game"><div><b>{d.text}</b><span>{recording && st?.encoder ? `Encoding with ${st.encoder}` : ''}</span></div></div>
+          <span className={`pill ${d.kind}`}><i className="dot" />{d.pill}</span>
+        </div>
+        <Timeline buffer={snap?.buffer ?? []} clipSeconds={clipSeconds} recording={recording} emptyText={st?.state === 'paused' ? 'Paused' : st ? 'Starting…' : 'Recorder is off'} />
+      </section>
 
       <div className="section-head">
-        <h2>Recently recorded</h2>
-        {recent.length > 0 && <button className="linkbtn" onClick={() => go('clips')}>See all clips</button>}
+        <h2>Recent clips</h2>
+        {recent && recent.length > 0 && <button className="linkbtn" onClick={() => go('clips')}>See all</button>}
       </div>
-      {recent.length === 0 ? (
-        <div className="empty">
-          <h3>No clips yet</h3>
-          Start a game and press your hotkey. Your clips show up here a few seconds later.
-        </div>
+      {recent === null ? (
+        <ClipSkeletons n={4} />
+      ) : recent.length === 0 ? (
+        <Empty icon={Video} title="No clips yet">Press {hotkey || 'your hotkey'} and your clip appears here a few seconds later.</Empty>
       ) : (
-        <div className="grid row">
-          {recent.map((c) => <ClipCard key={c.id} clip={c} onOpen={() => openClip(c.id)} />)}
+        <div className="grid four">
+          {recent.map((c) => <ClipCard key={c.id} clip={c} onOpen={() => go('clips', { open: c.id })} onFavorite={() => api.favorite(c.id, !c.favorite).then(load)} onReveal={() => api.reveal(c.id)} />)}
         </div>
       )}
     </div>

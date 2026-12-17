@@ -9,6 +9,11 @@ export type Status = {
   fps: number
   ffmpeg_pid: number | null
   tray_pid: number
+  hotkey: string
+  hotkey_error: string | null
+  last_saved: string | null
+  saved_count: number
+  save_error: string | null
 }
 export type Telemetry = {
   cpu_total: number
@@ -75,7 +80,8 @@ export type Config = {
   accent: [number, number, number]
   play_sound: boolean
   autostart: boolean
-  discord_client_id: string
+  supabase_url: string
+  supabase_anon_key: string
   auto_update_check: boolean
 }
 
@@ -108,6 +114,8 @@ export const api = {
   rename: (id: number, name: string) => call<string>('rename_clip', { id, name }),
   remove: (id: number) => call<void>('delete_clip', { id }),
   reveal: (id: number) => call<void>('reveal_clip', { id }),
+  exportClips: (ids: number[], dir: string) => call<number>('export_clips', { ids, dir }),
+  trim: (id: number, start: number, end: number, exact: boolean) => call<string>('trim_clip', { id, start, end, exact }),
   config: () => call<Config>('get_config'),
   saveConfig: (config: Config) => call<void>('save_config', { config }),
   audioDevices: () => call<string[]>('list_audio_devices'),
@@ -132,6 +140,12 @@ export function fmtDuration(s: number) {
   const t = Math.round(s)
   const m = Math.floor(t / 60)
   return `${m}:${String(t % 60).padStart(2, '0')}`
+}
+/** Playback position with a tenth of a second: 1:04.3 */
+export function fmtTime(s: number) {
+  const t = Math.max(0, s)
+  const m = Math.floor(t / 60)
+  return `${m}:${(t % 60).toFixed(1).padStart(4, '0')}`
 }
 export function fmtSize(bytes: number) {
   if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(1)} GB`

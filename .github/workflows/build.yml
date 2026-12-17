@@ -37,6 +37,9 @@ jobs:
           npm run build
 
       - name: Build the programs
+        env:
+          CLIPR_SUPABASE_URL: ${{ vars.CLIPR_SUPABASE_URL }}
+          CLIPR_SUPABASE_ANON_KEY: ${{ secrets.CLIPR_SUPABASE_ANON_KEY }}
         run: cargo build --release -p clipr -p clipr-app --features clipr-app/custom-protocol
 
       - name: Package with ffmpeg

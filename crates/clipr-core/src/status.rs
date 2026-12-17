@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::{fs, path::PathBuf};
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
 pub struct Status {
     /// recording | idle | paused | error | stopped
     pub state: String,
@@ -17,6 +18,13 @@ pub struct Status {
     pub fps: u32,
     pub ffmpeg_pid: Option<u32>,
     pub tray_pid: u32,
+    /// The hotkey the tray is listening for, and why it is not active if it is not.
+    pub hotkey: String,
+    pub hotkey_error: Option<String>,
+    /// Name of the clip saved most recently, and how many were saved this session.
+    pub last_saved: Option<String>,
+    pub saved_count: u32,
+    pub save_error: Option<String>,
 }
 
 impl Status {
