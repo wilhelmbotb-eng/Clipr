@@ -1,11 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 #![cfg_attr(not(windows), allow(dead_code, unused_imports))]
 
-mod config;
-mod detect;
-mod devices;
-mod recorder;
-mod sys;
 #[cfg(windows)]
 mod tray;
 mod ui;
@@ -22,19 +17,18 @@ fn main() {
     }
 
     let tray_only = std::env::args().any(|a| a == "--tray");
-    std::panic::set_hook(Box::new(|i| sys::log(&format!("PANIC: {i}"))));
-    sys::log("starting");
+    std::panic::set_hook(Box::new(|i| clipr_core::sys::log(&format!("PANIC: {i}"))));
+    clipr_core::sys::log("starting");
+    clipr_core::updater::cleanup_old();
 
     // Only one recorder at a time: the port is the lock. Held until the process exits.
     let _guard = match TcpListener::bind("127.0.0.1:47931") {
         Ok(l) => l,
         Err(_) => {
-            sys::log("already running");
+            clipr_core::sys::log("already running");
             if !tray_only {
                 // Clipr lives in the tray; launching it again just opens the window.
-                if let Ok(exe) = std::env::current_exe() {
-                    let _ = std::process::Command::new(exe).arg("--settings").spawn();
-                }
+                let _ = clipr_core::sys::open_dashboard();
             }
             return;
         }
@@ -43,7 +37,7 @@ fn main() {
     #[cfg(windows)]
     if let Err(e) = tray::run(!tray_only) {
         {
-        sys::log(&format!("tray::run failed: {e:#}"));
+        clipr_core::sys::log(&format!("tray::run failed: {e:#}"));
         eprintln!("clipr failed: {e}");
     }
     }

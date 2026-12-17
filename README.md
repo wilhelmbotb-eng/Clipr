@@ -41,3 +41,17 @@ Everything lives in `%APPDATA%\Clipr\config.toml`; changes apply automatically. 
 Core logic (config, ffmpeg argument building, ring buffer, clip saving with two audio tracks,
 device parsing, settings window) is tested on Linux. The Windows-only parts (tray icon, global hotkey,
 job-object cleanup, ddagrab/NVENC/dshow capture) have **not** been run on Windows yet.
+
+## Updates and releases
+
+Clipr checks GitHub Releases for a newer version when it opens and installs it from the app (Settings > Updates).
+Packages are signed: CI signs `Clipr-win64.zip` with the private key in the `UPDATE_SIGNING_KEY` secret and the app only
+installs a package that verifies against the public key compiled into it (`crates/clipr-core/src/updater.rs`).
+
+To publish: `git tag v0.2.1 && git push origin v0.2.1`. CI builds, signs and creates the release.
+Updates only work if the releases are publicly downloadable.
+
+## Sign in with Discord
+
+Create an application at discord.com/developers, enable **Public Client** under OAuth2, add
+`http://127.0.0.1:53682/callback` as a redirect, and paste the Application ID in Settings > Account.

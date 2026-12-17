@@ -1,7 +1,7 @@
 //! The settings window. It runs as a separate short-lived process (`clipr.exe --settings`),
 //! so the always-on tray process never has to hold any GUI state in memory.
 
-use crate::{
+use clipr_core::{
     config::{Capture, Config, Encoder, Mode},
     devices, recorder, sys,
 };

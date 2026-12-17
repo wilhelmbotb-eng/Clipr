@@ -90,6 +90,11 @@ pub struct Config {
     pub accent: [u8; 3],
     pub play_sound: bool,
     pub autostart: bool,
+    /// Discord application (client) ID used for "Sign in with Discord".
+    pub discord_client_id: String,
+    pub auto_update_check: bool,
+    /// GitHub "owner/repo" that publishes releases. Empty = the official one.
+    pub update_repo: String,
 }
 
 impl Default for Config {
@@ -121,6 +126,9 @@ impl Default for Config {
             accent: [255, 196, 0],
             play_sound: true,
             autostart: false,
+            discord_client_id: String::new(),
+            auto_update_check: true,
+            update_repo: String::new(),
         }
     }
 }
@@ -170,6 +178,9 @@ impl Config {
         a.accent = old.accent;
         a.play_sound = old.play_sound;
         a.autostart = old.autostart;
+        a.discord_client_id = old.discord_client_id.clone();
+        a.auto_update_check = old.auto_update_check;
+        a.update_repo = old.update_repo.clone();
         a.hotkey = old.hotkey.clone();
         a.mode = old.mode;
         a.game_exes = old.game_exes.clone();

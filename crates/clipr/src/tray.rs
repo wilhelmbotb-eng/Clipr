@@ -2,18 +2,19 @@
 //! The event loop sleeps between events and wakes every 2 s to check the foreground app,
 //! ffmpeg and the config file.
 
-use crate::{
+use clipr_core::{
     config::{Config, Encoder, Mode},
     detect::{self, Gate},
     devices,
     recorder::{self, Recorder},
+    status::{self, Status},
     sys,
 };
 use anyhow::Result;
 use global_hotkey::{hotkey::HotKey, GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use std::{
     path::PathBuf,
-    process::{Child, Command},
+    process::Child,
     str::FromStr,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -62,6 +63,8 @@ struct App {
     settings: Option<Child>,
     status: String,
     open_on_start: bool,
+    game_exe: Option<String>,
+    last_pub: Option<Status>,
 }
 
 fn make_icon(accent: [u8; 3]) -> Icon {
@@ -96,10 +99,43 @@ impl App {
         }
         self.status = s;
         sys::log(&format!("status: {}", self.status));
-        // The settings window reads this file to show live state.
+        // The built-in settings window reads this file to show live state.
         let _ = std::fs::write(Config::dir().join("status.txt"), &self.status);
+        self.publish();
         if let Some(t) = &self.tray {
             let _ = t.set_tooltip(Some(format!("Clipr - {}", self.status)));
+        }
+    }
+
+    /// Writes status.json for the desktop app whenever something it shows has changed.
+    fn publish(&mut self) {
+        let state = if self.rec.is_some() {
+            "recording"
+        } else if self.paused {
+            "paused"
+        } else if self.gave_up {
+            "error"
+        } else {
+            "idle"
+        };
+        let game = if self.rec.is_some() || self.gate.active {
+            self.game_exe.as_deref().map(detect::friendly_name)
+        } else {
+            None
+        };
+        let st = Status {
+            state: state.into(),
+            message: self.status.clone(),
+            game,
+            encoder: self.rec.as_ref().map(|r| r.encoder.label().to_string()),
+            clip_seconds: self.cfg.clip_seconds,
+            fps: self.cfg.fps,
+            ffmpeg_pid: self.rec.as_ref().map(|r| r.pid()),
+            tray_pid: std::process::id(),
+        };
+        if self.last_pub.as_ref() != Some(&st) {
+            st.write();
+            self.last_pub = Some(st);
         }
     }
 
@@ -192,6 +228,7 @@ impl App {
         }
         self.observe_foreground();
         self.update_recording();
+        self.publish();
         if self.open_on_start {
             self.open_settings();
         }
@@ -200,13 +237,34 @@ impl App {
     fn observe_foreground(&mut self) {
         let games = detect::split_list(&self.cfg.game_exes);
         let ignore = detect::split_list(&self.cfg.ignore_exes);
-        let game_now = sys::foreground()
-            .map(|(exe, full)| detect::is_game(&exe, full, &games, &ignore))
+        let fg = sys::foreground();
+        let game_now = fg
+            .as_ref()
+            .map(|(exe, full)| detect::is_game(exe, *full, &games, &ignore))
             .unwrap_or(false);
+        if game_now {
+            self.game_exe = fg.map(|(exe, _)| exe);
+        }
         self.gate.update(game_now, Instant::now(), detect::GRACE);
+        if !self.gate.active {
+            self.game_exe = None;
+        }
     }
 
     fn tick(&mut self) {
+        // Commands from the desktop app.
+        if status::take("save") {
+            self.save_clip();
+        }
+        if status::take("pause") {
+            self.toggle_pause();
+        }
+        if status::take("quit") {
+            // Sent by the updater: a new version is about to take over.
+            self.shutdown();
+            std::process::exit(0);
+        }
+
         // Pick up changes made in the settings window.
         let stamp = Config::mtime();
         if stamp != self.stamp {
@@ -253,6 +311,16 @@ impl App {
         }
 
         self.update_recording();
+        self.publish();
+    }
+
+    fn toggle_pause(&mut self) {
+        self.paused = !self.paused;
+        if let Some(p) = &self.pause_item {
+            p.set_text(if self.paused { "Resume recording" } else { "Pause recording" });
+        }
+        self.gave_up = false;
+        self.update_recording();
     }
 
     fn save_clip(&mut self) {
@@ -267,8 +335,9 @@ impl App {
         let ffmpeg = self.ffmpeg();
         let proxy = self.proxy.clone();
         let flag = self.saving.clone();
+        let game = self.game_exe.as_deref().map(detect::friendly_name);
         std::thread::spawn(move || {
-            let res = recorder::save_clip(&cfg, &ffmpeg).map_err(|e| format!("{e:#}"));
+            let res = recorder::save_clip(&cfg, &ffmpeg, game.as_deref()).map_err(|e| format!("{e:#}"));
             flag.store(false, Ordering::SeqCst);
             let _ = proxy.send_event(UserEvent::Saved(res));
         });
@@ -280,9 +349,7 @@ impl App {
                 return; // already open
             }
         }
-        if let Ok(exe) = std::env::current_exe() {
-            self.settings = Command::new(exe).arg("--settings").spawn().ok();
-        }
+        self.settings = sys::open_dashboard();
     }
 
     /// Returns true when the app should quit.
@@ -296,12 +363,7 @@ impl App {
         } else if e.id == ids.settings {
             self.open_settings();
         } else if e.id == ids.pause {
-            self.paused = !self.paused;
-            if let Some(p) = &self.pause_item {
-                p.set_text(if self.paused { "Resume recording" } else { "Pause recording" });
-            }
-            self.gave_up = false;
-            self.update_recording();
+            self.toggle_pause();
         } else if e.id == ids.quit {
             return true;
         }
@@ -314,6 +376,7 @@ impl App {
             let _ = self.manager.unregister(h);
         }
         let _ = std::fs::write(Config::dir().join("status.txt"), "Clipr is not running");
+        Status { state: "stopped".into(), message: "Clipr is not running".into(), tray_pid: std::process::id(), ..Default::default() }.write();
         self.tray = None; // removes the icon immediately
     }
 }
@@ -353,10 +416,12 @@ pub fn run(open_settings_on_start: bool) -> Result<()> {
         settings: None,
         status: String::new(),
         open_on_start: open_settings_on_start,
+        game_exe: None,
+        last_pub: None,
     };
 
     event_loop.run(move |event, _, flow| {
-        *flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_secs(2));
+        *flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_secs(1));
         match event {
             Event::NewEvents(StartCause::Init) => app.init(),
             Event::NewEvents(StartCause::ResumeTimeReached { .. }) => app.tick(),

@@ -1,33 +1,11 @@
-[package]
-name = "clipr"
-version = "0.1.0"
-edition = "2021"
-description = "Tiny instant-replay clipper: rolling GPU-encoded buffer, hotkey to save"
-
-[dependencies]
-eframe = { version = "0.29", default-features = false, features = ["glow", "default_fonts", "x11"] }
-serde = { version = "1", features = ["derive"] }
-toml = "0.8"
-directories = "5"
-anyhow = "1"
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
-
-[target.'cfg(windows)'.dependencies]
-tao = "0.30"
-tray-icon = "0.19"
-global-hotkey = "0.6"
-windows-sys = { version = "0.59", features = [
-    "Win32_Foundation",
-    "Win32_Security",
-    "Win32_System_JobObjects",
-    "Win32_System_Threading",
-    "Win32_System_Diagnostics_Debug",
-    "Win32_UI_WindowsAndMessaging",
-    "Win32_Graphics_Gdi",
-] }
+[workspace]
+resolver = "2"
+members = ["crates/clipr-core", "crates/clipr", "app/src-tauri"]
+# `cargo test` at the root skips the Tauri app (needs WebView libraries); CI builds it with -p clipr-app.
+default-members = ["crates/clipr-core", "crates/clipr"]
 
 [profile.release]
-opt-level = "z"
+opt-level = "s"
 lto = true
 codegen-units = 1
 panic = "abort"

@@ -23,6 +23,31 @@ pub fn beep() {
     }
 }
 
+/// Opens the desktop app (clipr-app next to us), or the built-in settings window if it isn't installed.
+pub fn open_dashboard() -> Option<Child> {
+    let exe = std::env::current_exe().ok()?;
+    let app = exe.with_file_name(if cfg!(windows) { "clipr-app.exe" } else { "clipr-app" });
+    if app.exists() {
+        Command::new(app).spawn().ok()
+    } else {
+        Command::new(exe).arg("--settings").spawn().ok()
+    }
+}
+
+/// Opens a web address in the default browser. (Not via `cmd /c start`: that treats `&` in URLs as a command separator.)
+pub fn open_url(url: &str) {
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("rundll32");
+        cmd.args(["url.dll,FileProtocolHandler", url]);
+        let _ = hide(&mut cmd).spawn();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = Command::new("xdg-open").arg(url).spawn();
+    }
+}
+
 pub fn open_path(p: &Path) {
     #[cfg(windows)]
     {
@@ -40,7 +65,10 @@ pub fn set_autostart(on: bool) {
         const KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
         let mut cmd = Command::new("reg");
         if on {
-            if let Ok(exe) = std::env::current_exe() {
+            if let Ok(mut exe) = std::env::current_exe() {
+                if exe.file_stem().map_or(false, |s| s == "clipr-app") {
+                    exe.set_file_name("clipr.exe");
+                }
                 cmd.args(["add", KEY, "/v", "Clipr", "/t", "REG_SZ", "/d"])
                     .arg(format!("\"{}\" --tray", exe.display()))
                     .arg("/f");

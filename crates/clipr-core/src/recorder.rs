@@ -170,6 +170,9 @@ pub fn output_args(
 pub fn record_args(cfg: &Config, enc: Encoder) -> Vec<String> {
     let mut a = Vec::new();
     push(&mut a, &["-hide_banner", "-loglevel", "warning", "-nostats", "-y"]);
+    // Live fps / bitrate / dropped frames for the dashboard, written every 2 s.
+    push(&mut a, &["-stats_period", "2", "-progress"]);
+    a.push(crate::status::progress_path().to_string_lossy().into_owned());
     a.extend(input_args(cfg));
     let sources = audio_sources(cfg);
     let titles: Vec<&str> = sources.iter().map(|(t, _)| *t).collect();
@@ -186,6 +189,78 @@ fn clear_segments(dir: &Path) {
             }
         }
     }
+}
+
+#[derive(serde::Serialize, Clone, Debug, Default, PartialEq)]
+pub struct EncodeStats {
+    pub fps: f32,
+    pub bitrate_kbps: f32,
+    pub dropped: u64,
+    pub speed: f32,
+    pub frames: u64,
+}
+
+/// Parses ffmpeg's `-progress` output and returns the most recent complete block.
+pub fn parse_progress(text: &str) -> Option<EncodeStats> {
+    let mut cur = EncodeStats::default();
+    let mut last = None;
+    for line in text.lines() {
+        let Some((k, v)) = line.trim().split_once('=') else { continue };
+        let v = v.trim();
+        match k {
+            "frame" => cur.frames = v.parse().unwrap_or(0),
+            "fps" => cur.fps = v.parse().unwrap_or(0.0),
+            "bitrate" => cur.bitrate_kbps = v.trim_end_matches("kbits/s").trim().parse().unwrap_or(0.0),
+            "drop_frames" => cur.dropped = v.parse().unwrap_or(0),
+            "speed" => cur.speed = v.trim_end_matches('x').trim().parse().unwrap_or(0.0),
+            "progress" => {
+                last = Some(cur.clone());
+                cur = EncodeStats::default();
+            }
+            _ => {}
+        }
+    }
+    last
+}
+
+pub fn read_progress() -> Option<EncodeStats> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = fs::File::open(crate::status::progress_path()).ok()?;
+    let len = f.metadata().ok()?.len();
+    if len > 4096 {
+        f.seek(SeekFrom::Start(len - 4096)).ok()?;
+    }
+    let mut s = String::new();
+    f.read_to_string(&mut s).ok().or_else(|| None)?;
+    parse_progress(&s)
+}
+
+#[derive(serde::Serialize, Clone, Debug)]
+pub struct SegInfo {
+    pub age_ms: u64,
+    pub bytes: u64,
+}
+
+/// What is in the rolling buffer right now, oldest first. Drives the dashboard's buffer ribbon.
+pub fn buffer_state(cfg: &Config) -> Vec<SegInfo> {
+    let now = SystemTime::now();
+    let mut v: Vec<(SystemTime, u64)> = fs::read_dir(cfg.buffer_path())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            n.starts_with("seg") && n.ends_with(".ts")
+        })
+        .filter_map(|e| {
+            let m = e.metadata().ok()?;
+            (m.len() > 0).then(|| (m.modified().ok().unwrap_or(SystemTime::UNIX_EPOCH), m.len()))
+        })
+        .collect();
+    v.sort_by_key(|s| s.0);
+    v.into_iter()
+        .map(|(t, b)| SegInfo { age_ms: now.duration_since(t).unwrap_or_default().as_millis() as u64, bytes: b })
+        .collect()
 }
 
 pub struct Recorder {
@@ -219,6 +294,10 @@ impl Recorder {
         Ok(Self { child, encoder: enc, started: Instant::now() })
     }
 
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
     pub fn is_alive(&mut self) -> bool {
         matches!(self.child.try_wait(), Ok(None))
     }
@@ -236,7 +315,7 @@ impl Drop for Recorder {
 }
 
 /// Joins the newest segments and remuxes them to an MP4. No re-encoding, so it is near-instant.
-pub fn save_clip(cfg: &Config, ffmpeg: &Path) -> Result<PathBuf> {
+pub fn save_clip(cfg: &Config, ffmpeg: &Path, game: Option<&str>) -> Result<PathBuf> {
     let dir = cfg.buffer_path();
     let mut segs: Vec<(SystemTime, PathBuf)> = fs::read_dir(dir)
         .context("buffer folder missing")?
@@ -270,6 +349,8 @@ pub fn save_clip(cfg: &Config, ffmpeg: &Path) -> Result<PathBuf> {
     let out = cfg
         .output_path()
         .join(format!("Clip {}.mp4", chrono::Local::now().format("%Y-%m-%d %H-%M-%S")));
+    // The game name goes next to the clip first, so the library never sees a clip without it.
+    crate::library::write_sidecar(&out, game);
     let mut cmd = Command::new(ffmpeg);
     cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
         .arg(&joined)
@@ -280,6 +361,7 @@ pub fn save_clip(cfg: &Config, ffmpeg: &Path) -> Result<PathBuf> {
     let _ = fs::remove_file(&joined);
     let res = res.context("could not run ffmpeg")?;
     if !res.status.success() {
+        let _ = fs::remove_file(crate::library::sidecar_path(&out));
         bail!("remux failed: {}", String::from_utf8_lossy(&res.stderr).trim());
     }
     Ok(out)
@@ -288,6 +370,16 @@ pub fn save_clip(cfg: &Config, ffmpeg: &Path) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_progress_blocks() {
+        let t = "frame=100\nfps=59.90\nbitrate=19876.5kbits/s\ndrop_frames=2\nspeed=1.00x\nprogress=continue\nframe=220\nfps=60.00\nbitrate=N/A\ndrop_frames=3\nspeed=0.99x\nprogress=continue\nframe=3";
+        let s = parse_progress(t).unwrap();
+        assert_eq!(s.frames, 220);
+        assert_eq!(s.dropped, 3);
+        assert!((s.fps - 60.0).abs() < 0.01 && (s.speed - 0.99).abs() < 0.01);
+        assert_eq!(parse_progress("frame=1"), None);
+    }
 
     #[test]
     fn segment_math() {
@@ -348,7 +440,7 @@ mod tests {
         let mut child = Command::new("ffmpeg").args(&args).stdin(Stdio::null()).spawn().unwrap();
 
         std::thread::sleep(std::time::Duration::from_secs(11));
-        let clip = save_clip(&cfg, Path::new("ffmpeg"));
+        let clip = save_clip(&cfg, Path::new("ffmpeg"), Some("Test Game"));
         let _ = child.kill();
         let _ = child.wait();
         let clip = clip.expect("save_clip failed");

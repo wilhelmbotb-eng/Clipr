@@ -2,7 +2,11 @@ name: build
 on:
   push:
     branches: [main]
+    tags: ['v*']
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   windows:
@@ -11,8 +15,30 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Build
-        run: cargo build --release
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Stamp the version from the tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $v = "${{ github.ref_name }}".TrimStart('v')
+          $f = 'app/src-tauri/Cargo.toml'
+          (Get-Content $f) -replace '^version = ".*"', "version = `"$v`"" | Set-Content $f
+          Select-String -Path $f -Pattern '^version'
+
+      - name: Build the interface
+        working-directory: app
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build the programs
+        run: cargo build --release -p clipr -p clipr-app --features clipr-app/custom-protocol
+
       - name: Package with ffmpeg
         shell: pwsh
         env:
@@ -22,8 +48,30 @@ jobs:
           Expand-Archive ffmpeg.zip -DestinationPath ff
           New-Item -ItemType Directory dist | Out-Null
           Copy-Item target/release/clipr.exe dist/
+          Copy-Item target/release/clipr-app.exe dist/
           Copy-Item (Get-ChildItem ff -Recurse -Filter ffmpeg.exe | Select-Object -First 1).FullName dist/
+          Compress-Archive -Path dist/* -DestinationPath Clipr-win64.zip
+
       - uses: actions/upload-artifact@v4
         with:
           name: Clipr-win64
           path: dist
+
+      - name: Sign the update package
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          CLIPR_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          if (-not $env:CLIPR_SIGNING_KEY) { throw "The UPDATE_SIGNING_KEY secret is missing" }
+          cargo build --release -q -p clipr-core --bin clipr-sign
+          $sig = & target/release/clipr-sign.exe sign Clipr-win64.zip
+          [IO.File]::WriteAllText("$PWD/Clipr-win64.zip.sig", $sig)
+          & target/release/clipr-sign.exe verify Clipr-win64.zip Clipr-win64.zip.sig
+
+      - name: Publish the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ github.ref_name }}" Clipr-win64.zip Clipr-win64.zip.sig --title "Clipr ${{ github.ref_name }}" --generate-notes
