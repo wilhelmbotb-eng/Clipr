@@ -68,6 +68,22 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown> = {}
       clips = [{ ...src, id: Math.max(...clips.map((c) => c.id)) + 1, name, path: `C:\\Clips\\${name}.mp4`, duration: len, created: Math.floor(Date.now() / 1000), size: src.size * (len / src.duration) }, ...clips]
       return `C:\\Clips\\${name}.mp4`
     }
+    case 'shrink_clip': {
+      const src = clips.find((c) => c.id === args.id)!
+      const name = `${src.name} (discord)`
+      clips = [{ ...src, id: Math.max(...clips.map((c) => c.id)) + 1, name, path: `C:\\Clips\\${name}.mp4`, size: (args.limitMb as number) * 1e6 * 0.9, created: Math.floor(Date.now() / 1000) }, ...clips]
+      return `C:\\Clips\\${name}.mp4`
+    }
+    case 'run_test': {
+      await new Promise((r) => setTimeout(r, 1200))
+      return [
+        { name: 'Video engine (ffmpeg)', ok: true, detail: 'ffmpeg version 7.1' },
+        { name: 'Encoder', ok: true, detail: 'NVIDIA NVENC' },
+        { name: 'Screen capture and encoding', ok: true, detail: 'Recorded 3.9 s with NVIDIA NVENC' },
+        { name: 'Recorder (tray icon)', ok: true, detail: 'recording: recording' },
+        { name: 'Hotkey', ok: true, detail: 'Ctrl+Shift+C is active' },
+      ]
+    }
     case 'delete_clip': clips = clips.filter((c) => c.id !== args.id); return null
     case 'get_config': return config
     case 'save_config': config = args.config as Config; return null

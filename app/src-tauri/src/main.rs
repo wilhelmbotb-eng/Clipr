@@ -132,6 +132,28 @@ async fn trim_clip(state: State<'_, AppState>, id: i64, start: f64, end: f64, ex
     Ok(out.to_string_lossy().into_owned())
 }
 
+/// Makes a copy of a clip that fits Discord's upload limit (10 or 25 MB).
+#[tauri::command]
+async fn shrink_clip(state: State<'_, AppState>, id: i64, limit_mb: f64) -> Res<String> {
+    if !(limit_mb >= 1.0 && limit_mb <= 500.0) {
+        return Err("Pick a size between 1 and 500 MB".into());
+    }
+    let src = lock(&state.lib)?.path(id).map_err(e2s)?;
+    let cfg = Config::load();
+    let ffmpeg = recorder::resolve_ffmpeg(&cfg);
+    let out = tauri::async_runtime::spawn_blocking(move || editor::shrink(&ffmpeg, &src, limit_mb).map_err(e2s))
+        .await
+        .map_err(e2s)??;
+    let _ = lock(&state.lib)?.scan(std::path::Path::new(&cfg.output_dir), &recorder::resolve_ffmpeg(&cfg));
+    Ok(out.to_string_lossy().into_owned())
+}
+
+/// Records a few seconds for real and reports what works. Takes the saved settings, not the live recorder's files.
+#[tauri::command]
+async fn run_test() -> Res<Vec<clipr_core::diagnose::Step>> {
+    tauri::async_runtime::spawn_blocking(|| clipr_core::diagnose::run(&Config::load())).await.map_err(e2s)
+}
+
 #[tauri::command]
 async fn reveal_clip(state: State<'_, AppState>, id: i64) -> Res<()> {
     let p: PathBuf = lock(&state.lib)?.path(id).map_err(e2s)?;
@@ -331,6 +353,8 @@ fn main() {
             reveal_clip,
             export_clips,
             trim_clip,
+            shrink_clip,
+            run_test,
             get_config,
             save_config,
             list_audio_devices,

@@ -1,6 +1,6 @@
-import { CheckCircle2, LogOut, TriangleAlert } from 'lucide-react'
+import { CheckCircle2, LogOut, TriangleAlert, XCircle } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { api, errText, type Config, type DiscordUser, type Snapshot, type UpdateInfo } from '../api'
+import { api, errText, type Config, type DiscordUser, type Snapshot, type TestStep, type UpdateInfo } from '../api'
 import Hotkey from '../components/Hotkey'
 import type { Toast } from '../components/hooks'
 import { Slider, Toggle } from '../components/ui'
@@ -29,6 +29,17 @@ export default function Settings({ toast, snap, user, setUser, update, installUp
   const [cfg, setCfg] = useState<Config | null>(null)
   const [pending, setPending] = useState<string | null>(null) // hotkey we just asked for
   const [busy, setBusy] = useState('')
+  const [steps, setSteps] = useState<TestStep[] | null>(null)
+  const runTest = async () => {
+    setBusy('test')
+    setSteps(null)
+    try {
+      setSteps(await api.runTest())
+    } catch (e) {
+      toast(errText(e), true)
+    }
+    setBusy('')
+  }
   const timer = useRef<number>()
 
   useEffect(() => { api.config().then(setCfg).catch((e) => toast(errText(e), true)) }, [toast])
@@ -97,6 +108,23 @@ export default function Settings({ toast, snap, user, setUser, update, installUp
         <Row label="Only record while a game is open" hint="Off: Clipr always keeps the last seconds, so the hotkey works anywhere.">
           <Toggle label="Only record while a game is open" checked={cfg.mode === 'games'} onChange={(v) => apply({ mode: v ? 'games' : 'always' }).catch((e) => toast(errText(e), true))} />
         </Row>
+      </section>
+
+      <section className="card panel" aria-label="Test recording" style={{ marginTop: 16 }}>
+        <div className="panel-head"><h2>Test recording</h2></div>
+        <Row label="Check that clipping works" hint="Records 4 seconds of your screen and checks the encoder, recorder and hotkey. Nothing is saved.">
+          <button className="btn" disabled={busy === 'test'} onClick={runTest}>{busy === 'test' ? 'Testing…' : 'Run test'}</button>
+        </Row>
+        {steps && (
+          <ul className="teststeps" aria-live="polite">
+            {steps.map((s, i) => (
+              <li key={i} className={s.ok ? 'ok' : 'bad'}>
+                {s.ok ? <CheckCircle2 size={16} /> : <XCircle size={16} />}
+                <div><strong>{s.name}</strong><span>{s.detail}</span></div>
+              </li>
+            ))}
+          </ul>
+        )}
       </section>
 
       <section className="card panel" aria-label="Account" style={{ marginTop: 16 }}>

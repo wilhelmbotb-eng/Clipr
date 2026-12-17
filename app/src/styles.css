@@ -451,3 +451,12 @@ input[type='color']::-webkit-color-swatch { border: 2px solid var(--border-stron
 .alert p { flex: 1; }
 .bigsave { height: 52px; padding: 0 24px; font-size: 16px; }
 .bigsave svg { width: 20px; height: 20px; }
+
+.teststeps { list-style: none; margin: 4px 0 0; padding: 12px 0 0; border-top: 1px solid var(--border); display: grid; gap: 10px; }
+.teststeps li { display: flex; gap: 10px; align-items: flex-start; }
+.teststeps li svg { flex: none; margin-top: 2px; }
+.teststeps li.ok svg { color: var(--ok); }
+.teststeps li.bad svg { color: var(--danger); }
+.teststeps li div { display: grid; gap: 2px; min-width: 0; }
+.teststeps strong { font-size: 13px; font-weight: 600; }
+.teststeps span { font-size: 12px; color: var(--text-2); overflow-wrap: anywhere; }

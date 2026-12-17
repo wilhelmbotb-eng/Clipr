@@ -61,6 +61,13 @@ fn push(a: &mut Vec<String>, xs: &[&str]) {
 
 /// ffmpeg input arguments: video input is always input 0, audio inputs follow.
 pub fn input_args(cfg: &Config) -> Vec<String> {
+    let mut a = input_args_video(cfg);
+    a.extend(input_args_audio(cfg));
+    a
+}
+
+/// Just the screen input (input 0).
+pub fn input_args_video(cfg: &Config) -> Vec<String> {
     let mut a = Vec::new();
     match cfg.capture {
         Capture::Ddagrab => {
@@ -78,6 +85,11 @@ pub fn input_args(cfg: &Config) -> Vec<String> {
             push(&mut a, &["-draw_mouse", if cfg.cursor { "1" } else { "0" }, "-i", "desktop"]);
         }
     }
+    a
+}
+
+fn input_args_audio(cfg: &Config) -> Vec<String> {
+    let mut a = Vec::new();
     for (_, dev) in audio_sources(cfg) {
         push(
             &mut a,

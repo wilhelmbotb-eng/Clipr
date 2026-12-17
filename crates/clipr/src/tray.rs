@@ -472,10 +472,11 @@ pub fn run(open_settings_on_start: bool) -> Result<()> {
             }
             Event::UserEvent(UserEvent::Saved(res)) => match res {
                 Ok(path) => {
+                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     if app.cfg.play_sound {
                         sys::beep();
+                        sys::notify("Clip saved", &name);
                     }
-                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     app.last_saved = Some(name.clone());
                     app.saved_count += 1;
                     app.save_error = None;

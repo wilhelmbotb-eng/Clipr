@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight, Download, FolderOpen, Star, Trash2, X } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Download, FolderOpen, MessageCircle, Star, Trash2, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { api, errText, fileUrl, fmtDuration, fmtSize, type Clip } from '../api'
 import type { Toast } from './hooks'
@@ -19,6 +19,7 @@ export default function Player({ clip, onClose, onChanged, onStep, hasPrev, hasN
   const [name, setName] = useState(clip.name)
   const [tag, setTag] = useState('')
   const [confirm, setConfirm] = useState(false)
+  const [shrinking, setShrinking] = useState(0)
 
   useEffect(() => setName(clip.name), [clip.id, clip.name])
 
@@ -48,6 +49,17 @@ export default function Player({ clip, onClose, onChanged, onStep, hasPrev, hasN
     if (!t || clip.tags.includes(t)) return
     run(() => api.tags(clip.id, [...clip.tags, t]))
   }
+  const shrink = async (mb: number) => {
+    setShrinking(mb)
+    try {
+      await api.shrink(clip.id, mb)
+      toast(`Made a ${mb} MB copy next to the original`)
+      onChanged()
+    } catch (e) {
+      toast(errText(e), true)
+    }
+    setShrinking(0)
+  }
   const rename = () => name.trim() && name !== clip.name && run(() => api.rename(clip.id, name), 'Renamed')
 
   return (
@@ -71,6 +83,17 @@ export default function Player({ clip, onClose, onChanged, onStep, hasPrev, hasN
             <button className="btn" aria-pressed={clip.favorite} onClick={() => run(() => api.favorite(clip.id, !clip.favorite))}><Star fill={clip.favorite ? 'currentColor' : 'none'} /> {clip.favorite ? 'Favorited' : 'Favorite'}</button>
             <button className="btn" onClick={() => onExport(clip)}><Download /> Export</button>
             <button className="btn" onClick={() => run(() => api.reveal(clip.id))}><FolderOpen /> Show in folder</button>
+          </div>
+
+          <div>
+            <span className="label-sm">Make a copy for Discord</span>
+            <div className="acts">
+              {[10, 25].map((mb) => (
+                <button key={mb} className="btn" disabled={shrinking > 0} onClick={() => shrink(mb)}>
+                  <MessageCircle /> {shrinking === mb ? 'Working…' : `Under ${mb} MB`}
+                </button>
+              ))}
+            </div>
           </div>
 
           <div>

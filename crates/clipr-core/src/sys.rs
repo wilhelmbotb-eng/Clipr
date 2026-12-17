@@ -23,6 +23,35 @@ pub fn beep() {
     }
 }
 
+/// Windows toast "Clip saved". The text travels in environment variables, never in the script,
+/// so a clip name cannot inject anything. Best effort: failures are ignored.
+pub fn notify(title: &str, body: &str) {
+    #[cfg(windows)]
+    {
+        const SCRIPT: &str = r#"
+$ErrorActionPreference='Stop'
+[Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime] | Out-Null
+[Windows.Data.Xml.Dom.XmlDocument,Windows.Data.Xml.Dom.XmlDocument,ContentType=WindowsRuntime] | Out-Null
+$x=New-Object Windows.Data.Xml.Dom.XmlDocument
+$t=[System.Security.SecurityElement]::Escape($env:CLIPR_TOAST_TITLE)
+$b=[System.Security.SecurityElement]::Escape($env:CLIPR_TOAST_BODY)
+$x.LoadXml("<toast duration='short'><visual><binding template='ToastGeneric'><text>$t</text><text>$b</text></binding></visual><audio silent='true'/></toast>")
+$id='{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($id).Show([Windows.UI.Notifications.ToastNotification]::new($x))
+"#;
+        let mut cmd = Command::new("powershell.exe");
+        cmd.args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", SCRIPT])
+            .env("CLIPR_TOAST_TITLE", title)
+            .env("CLIPR_TOAST_BODY", body)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let _ = hide(&mut cmd).spawn();
+    }
+    #[cfg(not(windows))]
+    let _ = (title, body);
+}
+
 /// Opens the desktop app (clipr-app next to us), or the built-in settings window if it isn't installed.
 pub fn open_dashboard() -> Option<Child> {
     let exe = std::env::current_exe().ok()?;

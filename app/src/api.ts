@@ -103,6 +103,8 @@ export async function initApi() {
 
 export const call = <T,>(cmd: string, args?: Record<string, unknown>) => impl<T>(cmd, args)
 
+export type TestStep = { name: string; ok: boolean; detail: string }
+
 export const api = {
   snapshot: () => call<Snapshot>('snapshot'),
   scan: () => call<{ added: number; removed: number }>('scan_library'),
@@ -116,6 +118,8 @@ export const api = {
   reveal: (id: number) => call<void>('reveal_clip', { id }),
   exportClips: (ids: number[], dir: string) => call<number>('export_clips', { ids, dir }),
   trim: (id: number, start: number, end: number, exact: boolean) => call<string>('trim_clip', { id, start, end, exact }),
+  shrink: (id: number, limitMb: number) => call<string>('shrink_clip', { id, limitMb }),
+  runTest: () => call<TestStep[]>('run_test'),
   config: () => call<Config>('get_config'),
   saveConfig: (config: Config) => call<void>('save_config', { config }),
   audioDevices: () => call<string[]>('list_audio_devices'),
