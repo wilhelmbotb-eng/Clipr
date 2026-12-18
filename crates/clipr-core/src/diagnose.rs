@@ -95,6 +95,13 @@ pub fn run(cfg: &Config) -> Vec<Step> {
     let enc = if cfg.encoder == Encoder::Auto { devices::detect_encoder(&ffmpeg) } else { cfg.encoder };
     steps.push(step("Encoder", true, enc.label()));
 
+    let present = devices::list_audio_devices(&ffmpeg);
+    for (what, dev) in [("Game audio", &cfg.game_audio), ("Microphone", &cfg.mic)] {
+        if !dev.trim().is_empty() && !present.is_empty() && !present.contains(dev) {
+            steps.push(step(what, false, format!("The saved device \"{dev}\" was not found, so Clipr records without it.")));
+        }
+    }
+
     // Same attempts the tray makes: configured capture, then GDI capture, then GDI + CPU.
     let mut plans: Vec<(Capture, Encoder, &str)> = vec![(cfg.capture, enc, "")];
     if cfg.capture == Capture::Ddagrab {

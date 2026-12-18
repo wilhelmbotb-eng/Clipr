@@ -105,7 +105,7 @@ pub const DEFAULT_ACCENT: [u8; 3] = [40, 120, 255];
 const LEGACY_ACCENT: [u8; 3] = [255, 196, 0];
 /// Alt+F10 is NVIDIA instant replay, so it is often already taken.
 pub const DEFAULT_HOTKEY: &str = "Ctrl+Shift+C";
-const CONFIG_VERSION: u32 = 3;
+const CONFIG_VERSION: u32 = 4;
 
 impl Default for Config {
     fn default() -> Self {
@@ -175,7 +175,8 @@ impl Config {
         if self.accent == LEGACY_ACCENT {
             self.accent = DEFAULT_ACCENT;
         }
-        if self.config_version < CONFIG_VERSION {
+        let v = self.config_version;
+        if v < 2 {
             // Earlier builds only recorded while a game was detected, so pressing the hotkey
             // anywhere else silently did nothing. Recording always is the one that just works.
             self.mode = Mode::Always;
@@ -185,10 +186,20 @@ impl Config {
             if self.supabase_url.is_empty() {
                 self.supabase_url = option_env!("CLIPR_SUPABASE_URL").unwrap_or("").into();
             }
-            self.config_version = CONFIG_VERSION;
+        }
+        if v < 3 {
             // Clipping should need nothing but the hotkey, so Clipr starts with Windows (can be turned off).
             self.autostart = true;
         }
+        if v < 4 {
+            // A bare letter as hotkey would fire while typing (and is easy to set by accident).
+            let hk = self.hotkey.trim();
+            let f_key = hk.len() > 1 && hk.starts_with(['F', 'f']) && hk[1..].chars().all(|c| c.is_ascii_digit());
+            if !hk.contains('+') && !f_key {
+                self.hotkey = DEFAULT_HOTKEY.into();
+            }
+        }
+        self.config_version = CONFIG_VERSION;
     }
 
     /// Like `load`, but writes the defaults to disk on first run so the file can be edited by hand.
@@ -240,7 +251,7 @@ mod tests {
 
     #[test]
     fn old_configs_are_migrated_once() {
-        let mut c = Config { config_version: 0, mode: Mode::Games, hotkey: "Alt+F10".into(), accent: LEGACY_ACCENT, ..Config::default() };
+        let mut c = Config { config_version: 0, mode: Mode::Games, hotkey: "t".into(), accent: LEGACY_ACCENT, ..Config::default() };
         c.migrate();
         assert_eq!((c.mode, c.hotkey.as_str(), c.accent, c.config_version), (Mode::Always, DEFAULT_HOTKEY, DEFAULT_ACCENT, CONFIG_VERSION));
         assert!(c.autostart);

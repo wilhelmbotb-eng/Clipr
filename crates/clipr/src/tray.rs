@@ -179,6 +179,22 @@ impl App {
         if self.fallback >= 2 {
             enc = Encoder::Cpu;
         }
+        // A saved audio device that no longer exists makes ffmpeg fail with "Invalid argument",
+        // and no clip would ever be possible. Drop audio devices that are not there (or all of them on the last fallback).
+        if self.fallback >= 3 {
+            cfg.game_audio.clear();
+            cfg.mic.clear();
+        } else if !cfg.game_audio.is_empty() || !cfg.mic.is_empty() {
+            let present = devices::list_audio_devices(&ffmpeg);
+            if !present.is_empty() {
+                if !present.contains(&cfg.game_audio) {
+                    cfg.game_audio.clear();
+                }
+                if !present.contains(&cfg.mic) {
+                    cfg.mic.clear();
+                }
+            }
+        }
         match Recorder::start(&cfg, &ffmpeg, enc) {
             Ok(r) => {
                 self.rec = Some(r);
@@ -322,7 +338,7 @@ impl App {
             }
         }
         match died_fast {
-            Some(true) if self.fallback < 2 => {
+            Some(true) if self.fallback < 3 => {
                 // Probably the capture method or encoder does not work on this PC: try the safer one.
                 self.fallback += 1;
                 sys::log(&format!("ffmpeg died at once, retrying with fallback {}: {}", self.fallback, ffmpeg_tail()));
