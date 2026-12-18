@@ -27,7 +27,6 @@ export default function Hotkey({ value, onChange }: Props) {
       const key = keyName(e.code)
       if (!key) { setHint('That key can’t be used. Try a letter, number or F-key.'); return }
       const mods = [e.ctrlKey && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift', e.metaKey && 'Super'].filter(Boolean) as string[]
-      if (!mods.length && !/^F\d+$/.test(key)) { setHint('Hold Ctrl, Alt or Shift too, so typing doesn’t trigger it.'); return }
       setListening(false)
       setHint('')
       onChange([...mods, key].join('+'))
@@ -42,6 +41,7 @@ export default function Hotkey({ value, onChange }: Props) {
         <Keyboard size={18} />
         {listening ? <span className="sub">Press your keys…</span> : value.split('+').map((k, i) => <kbd key={i} className="keycap">{k}</kbd>)}
       </button>
+      {!listening && !value.includes('+') && !/^F\d+$/.test(value) && <p className="hint">This key now only clips. You can’t type it in other apps while Clipr runs.</p>}
       {listening && !hint && <p className="hint">Press Escape to cancel.</p>}
       {hint && <p className="hint" style={{ color: 'var(--danger)' }}>{hint}</p>}
     </div>
